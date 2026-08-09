@@ -1,0 +1,23 @@
+{
+  "name": "@agent-one/provider-deepseek",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/deepseek.test.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@agent-one/core": "workspace:*",
+    "openai": "^7.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2"
+  }
+}

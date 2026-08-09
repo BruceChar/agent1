@@ -1,0 +1,91 @@
+/**
+ * Agent 顶层定义：Agent 契约（专注本文件）。
+ *
+ * 边界划分：
+ *   - AgentSpec      与 Provider 无关的声明式配置：
+ *                    name / systemPrompt / 工具白名单 / maxSteps / 上下文选项
+ *   - Provider       实际的 LLMClient 实例：ask / askSimple / askStream；
+ *                    model / maxTokens / temperature 等与模型相关的配置
+ *                    跟随 Provider，不进 AgentSpec
+ *   - AgentEngine    范式实现（ReAct / PreThink-Plan-Execute / 自研），可整体替换
+ *   - Agent          运行时实例：创建（createAgent）→ run() 无参启动
+ *
+ * 关键约定：
+ *   - 创建：createAgent(spec, deps, options?) 由 Agent 实现包提供
+ *     （core 不定义工厂），输入在创建时注入上下文
+ *   - run()：无参数入口，内部循环 engine.next() 直到 done
+ *   - clone()：干净上下文 + 共享能力（provider / tools / memory）的独立实例
+ *   - cloneWithContext()：复制当前上下文快照的独立实例
+ *   - updateProvider()：执行中更换 LLM 客户端
+ *   - updateEngine()：执行中更换范式引擎（当前 state 移交）
+ *
+ * 依赖方向：core 只定义抽象，不引用任何其他包；实现依赖 core。
+ */
+
+import type { AgentMessage } from "./message.ts";
+import type { Provider, ProviderUsage } from "./provider.ts";
+import type { AgentContext, ContextOptions } from "./context.ts";
+import type { AgentMemory } from "./memory.ts";
+import type { AgentStep, AgentStopReason } from "./state.ts";
+import type { AgentEngine } from "./loop-engine.ts";
+
+/** Agent 声明式定义：只含与 Provider 无关的配置。 */
+export interface AgentSpec {
+    /** 可选；缺省由实现生成唯一 id。 */
+    id?: string;
+    name: string;
+    description?: string;
+    systemPrompt?: string;
+    /** 工具白名单；缺省 = 全部可用工具。 */
+    tools?: string[];
+    /** 单次执行最大步数（引擎循环上限）。 */
+    maxSteps?: number;
+    /** 上下文窗口选项（初始消息 / 消息上限）。 */
+    context?: ContextOptions;
+}
+
+/** 创建 Agent 时注入的输入（由实现包的 createAgent 消费）。 */
+export interface AgentInput {
+    text: string;
+    sessionId?: string;
+}
+
+export interface AgentRunResult {
+    finalAnswer?: string;
+    messages: AgentMessage[];
+    steps: AgentStep[];
+    usage?: ProviderUsage;
+    stopReason: AgentStopReason;
+}
+
+/**
+ * Agent 运行时实例。创建后 run() 无参数启动；
+ * 克隆 / 更换 Provider / 更换引擎都在这一层控制。
+ */
+export interface Agent {
+    readonly id: string;
+    readonly spec: AgentSpec;
+    /** 当前 LLM 客户端实例（updateProvider 后更新）。 */
+    readonly provider: Provider;
+    readonly context: AgentContext;
+    readonly memory: AgentMemory;
+    /** 当前范式引擎（updateEngine 后更新）。 */
+    readonly engine: AgentEngine;
+
+    /** 启动执行：无参数，循环 engine.next() 直到 done。 */
+    run(): void;
+
+    /** 克隆：干净上下文，共享 provider / tools / memory 等能力，可独立执行。 */
+    clone(): Agent;
+
+    /** 克隆：复制当前上下文快照，可独立执行。 */
+    cloneWithContext(): Agent;
+
+    /** 执行中更换底层 LLM 客户端（model / maxTokens 等跟随 Provider）。 */
+    updateProvider(provider: Provider): void;
+
+    /** 执行中更换范式引擎（当前 state 移交新引擎）。 */
+    updateEngine(engine: AgentEngine): void;
+
+    dispose(): Promise<void>;
+}
