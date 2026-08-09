@@ -15,7 +15,7 @@
   "license": "ISC",
   "dependencies": {
     "@agent-one/core": "workspace:*",
-    "openai": "^7.4.0"
+    "@agent-one/agent": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.1.2"

@@ -71,7 +71,7 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
             }
             const assistant = assistantMessage(response);
             deps.context.append(assistant);
-            const plan = response.content
+            const plan = (response.content ?? "")
                 .split("\n")
                 .map((line) => line.trim().replace(/^\s*[\d一二三四五六七八九十]+[.、)]\s*/, ""))
                 .filter((line) => line.length > 0)

@@ -6,6 +6,7 @@ import type {
     AgentDependencies,
     AgentEngine,
     AgentMessage,
+    LLMClient,
     AgentOutput,
     AgentPhase,
     AgentPhaseHandlers,
@@ -15,8 +16,11 @@ import type {
     AgentStep,
     AgentStopReason,
     AgentTool,
+    LLMFinishReason,
+    LLMRequest,
+    LLMResponse,
+    LLMUsage,
     MemoryRecord,
-    ProviderResponse,
     StateData,
     ToolCall,
     ToolResult,
@@ -36,7 +40,7 @@ export function systemMessage(text: string): AgentMessage {
     return { id: randomId(), role: "system", content: [{ type: "text", text }], createdAt: Date.now() };
 }
 
-export function assistantMessage(response: ProviderResponse): AgentMessage {
+export function assistantMessage(response: LLMResponse): AgentMessage {
     const parts: AgentMessage["content"] = [];
     if (response.content) {
         parts.push({ type: "text", text: response.content });
@@ -71,25 +75,75 @@ export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promi
     return [...system, ...memoryMessages, ...history];
 }
 
-/** 调用 provider，统一处理异常与响应内错误。 */
+/** 调用 LLMClient，统一处理异常。 */
 export async function tryAsk(
     deps: AgentDependencies,
     messages: AgentMessage[],
     tools: ToolSchema[],
-): Promise<{ response?: ProviderResponse; error?: string }> {
+): Promise<{ response?: LLMResponse; error?: string }> {
     const codec = deps.codec ?? defaultCodec;
+    const request: LLMRequest = { messages: codec.toProvider(messages), tools };
+    if (deps.signal) {
+        request.signal = deps.signal;
+    }
     try {
-        const response = await deps.provider.ask({
-            messages: codec.toProvider(messages),
-            tools,
-        });
-        if (response.error) {
-            return { error: response.error.message };
+        if (deps.onDelta) {
+            return await tryAskStream(deps, request, deps.onDelta);
         }
+        const response = await deps.provider.complete(request);
         return { response };
     } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) };
     }
+}
+
+/** 流式分支：逐片回调 onDelta，同时聚合出完整 LLMResponse（含工具调用）。 */
+async function tryAskStream(
+    deps: AgentDependencies,
+    request: LLMRequest,
+    onDelta: (text: string) => void,
+): Promise<{ response?: LLMResponse; error?: string }> {
+    let content = "";
+    let usage: LLMUsage | undefined;
+    let finishReason: LLMFinishReason | undefined;
+    const calls = new Map<string, ToolCall>();
+
+    for await (const chunk of deps.provider.completeStream(request)) {
+        if (chunk.contentDelta) {
+            content += chunk.contentDelta;
+            onDelta(chunk.contentDelta);
+        }
+        if (chunk.toolCallDelta) {
+            const delta = chunk.toolCallDelta;
+            const key = delta.id ?? delta.name ?? `call-${calls.size}`;
+            const prev = calls.get(key);
+            calls.set(key, {
+                id: delta.id ?? prev?.id ?? key,
+                name: delta.name ?? prev?.name ?? "",
+                arguments: delta.arguments ?? prev?.arguments ?? {},
+            });
+        }
+        if (chunk.finishReason) {
+            finishReason = chunk.finishReason;
+        }
+        if (chunk.usage) {
+            usage = chunk.usage;
+        }
+    }
+
+    const response: LLMResponse = {
+        id: `stream-${Date.now()}`,
+        model: request.model ?? deps.provider.provider.defaultModel ?? "",
+        content,
+        finishReason: finishReason ?? (calls.size > 0 ? "tool_calls" : "stop"),
+    };
+    if (calls.size > 0) {
+        response.toolCalls = [...calls.values()];
+    }
+    if (usage) {
+        response.usage = usage;
+    }
+    return { response };
 }
 
 /** 顺序执行工具调用；单个工具失败不中断其余调用。 */

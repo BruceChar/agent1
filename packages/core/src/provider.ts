@@ -1,16 +1,18 @@
 /**
- * Provider 抽象：实际的 LLMClient 实例（DeepSeek / OpenAI / 本地 LLM 等）。
+ * LLM Provider 抽象（依赖倒置）。
  *
- * 边界：只负责“消息进、消息出”，不含任何 Agent 逻辑；
- * 工具 schema 由上层从 ToolRegistry 生成后放入 ProviderRequest。
- * model / maxTokens / temperature 等与模型相关的配置跟随 Provider
- * （客户端绑定默认模型），AgentSpec 不持有它们。
+ * 原则：框架核心只依赖本接口，不导入任何具体 SDK；厂商差异由 Adapter 收敛。
+ *   - 短期：用 OpenAI SDK 封装 OpenAICompatibleProvider（DeepSeek / Kimi / 智谱…）
+ *   - 长期：出现不兼容厂商时新增 Adapter，框架核心零改动
+ *
+ * 统一一次性补全（complete）与流式补全（completeStream），预留工具调用能力。
  */
 
-import type { ToolCall, ToolResult, ToolSchema } from "./tool.ts";
+import type { ToolCall, ToolSchema } from "./tool.ts";
 
 export type ProviderRole = "system" | "user" | "assistant" | "tool";
 
+/** 与厂商无关的消息（OpenAI 兼容格式；Adapter 负责与厂商格式互转）。 */
 export interface ProviderMessage {
     role: ProviderRole;
     content: string;
@@ -21,50 +23,48 @@ export interface ProviderMessage {
     metadata?: Record<string, unknown>;
 }
 
-export interface ProviderRequest {
-    /** 可选；缺省使用 Provider 绑定的默认模型（defaultModel）。 */
+/** 通用请求参数；extra 容纳厂商特有参数（透传）。 */
+export interface LLMRequest {
+    /** 缺省使用 provider.defaultModel。 */
     model?: string;
     messages: ProviderMessage[];
-    /** 本次可用的工具（引擎根据 Agent 白名单从 ToolRegistry 生成）。 */
-    tools?: ToolSchema[];
     temperature?: number;
     maxTokens?: number;
+    tools?: ToolSchema[];
+    stop?: string[];
+    signal?: AbortSignal;
+    extra?: Record<string, unknown>;
 }
 
-export interface ProviderUsage {
+export interface LLMUsage {
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;
 }
 
-/** askSimple 的选项。 */
-export interface ProviderSimpleOptions {
-    system?: string;
-    temperature?: number;
-    maxTokens?: number;
-}
+export type LLMFinishReason = "stop" | "tool_calls" | "length" | "content_filter" | "error";
 
-export type ProviderFinishReason =
-    | "stop"
-    | "tool_calls"
-    | "length"
-    | "content_filter"
-    | "error";
-
-export interface ProviderResponse {
-    content: string;
+/** 标准响应。 */
+export interface LLMResponse {
+    id: string;
+    model: string;
+    content: string | null;
     toolCalls?: ToolCall[];
     /** 思维链摘要（如 deepseek-reasoner 的 reasoning_content）。 */
     reasoning?: string;
-    usage?: ProviderUsage;
-    finishReason: ProviderFinishReason;
-    error?: {
-        code: string;
-        message: string;
-        details?: unknown;
-    };
+    usage?: LLMUsage;
+    finishReason: LLMFinishReason;
 }
 
+/** 流式块。 */
+export interface LLMStreamChunk {
+    contentDelta: string;
+    toolCallDelta?: Partial<ToolCall>;
+    finishReason?: LLMFinishReason;
+    usage?: LLMUsage;
+}
+
+/** 静态能力描述。 */
 export interface ProviderCapabilities {
     supportsToolCalls: boolean;
     supportsStreaming: boolean;
@@ -78,16 +78,20 @@ export interface ProviderModel {
     capabilities: ProviderCapabilities;
 }
 
-export interface Provider {
+/**
+ * 统一 LLM 接入接口：框架核心只依赖它。
+ * 实现：OpenAICompatibleProvider（openai SDK）或任意厂商自定义 Adapter。
+ */
+export interface LLMProvider {
     readonly id: string;
     readonly name: string;
-    /** 客户端绑定的默认模型；request.model 缺省时使用。 */
+    /** 客户端绑定的默认模型；LLMRequest.model 缺省时使用。 */
     readonly defaultModel?: string;
     readonly models: ProviderModel[];
-    /** 统一对话入口（完整请求）。 */
-    ask(request: ProviderRequest): Promise<ProviderResponse>;
-    /** 简单文本入口：纯 prompt → 文本。 */
-    askSimple(input: string, options?: ProviderSimpleOptions): Promise<string>;
-    /** 流式入口：逐片产出响应（不支持流式的实现可 yield 单片）。 */
-    askStream(request: ProviderRequest): AsyncIterable<ProviderResponse>;
+    /** 一次性补全。 */
+    complete(request: LLMRequest): Promise<LLMResponse>;
+    /** 流式补全，返回 AsyncIterable（Node / 浏览器均可 for await）。 */
+    completeStream(request: LLMRequest): AsyncIterable<LLMStreamChunk>;
+    /** 动态模型列表查询（可选）。 */
+    listModels?(): Promise<string[]>;
 }

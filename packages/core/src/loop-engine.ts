@@ -19,14 +19,15 @@ import type { AgentSpec } from "./agent.ts";
 import type { AgentContext, ContextPolicy } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
 import type { MessageCodec } from "./message.ts";
-import type { Provider } from "./provider.ts";
+import type { LLMClient } from "./client.ts";
 import type { ToolRegistry } from "./tool.ts";
 import type { AgentLogger } from "./types.ts";
 import type { AgentOutput, AgentState, AgentStep } from "./state.ts";
 
 /** 引擎的依赖注入面：spec（声明式）之外的运行时组件全部在此。 */
 export interface AgentDependencies {
-    provider: Provider;
+    /** LLMClient：含重试 / 错误映射 / 日志的模型访问面（底层 LLMProvider 由 client 持有）。 */
+    provider: LLMClient;
     context: AgentContext;
     memory: AgentMemory;
     tools: ToolRegistry;
@@ -36,6 +37,8 @@ export interface AgentDependencies {
     policy?: ContextPolicy;
     logger?: AgentLogger;
     signal?: AbortSignal;
+    /** 推理文本增量回调：流式输出观察者（CLI / UI 可逐字渲染）。 */
+    onDelta?: (text: string) => void;
 }
 
 /**

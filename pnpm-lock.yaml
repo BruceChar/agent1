@@ -16,9 +16,6 @@ importers:
       '@agent-one/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@agent-one/provider-deepseek':
-        specifier: workspace:*
-        version: link:../../packages/providers/provider-deepseek
       commander:
         specifier: ^15.0.0
         version: 15.0.0
@@ -32,6 +29,9 @@ importers:
       '@agent-one/core':
         specifier: workspace:*
         version: link:../core
+      openai:
+        specifier: ^7.4.0
+        version: 7.4.0
 
   packages/core:
     devDependencies:
@@ -41,12 +41,12 @@ importers:
 
   packages/providers/provider-deepseek:
     dependencies:
+      '@agent-one/agent':
+        specifier: workspace:*
+        version: link:../../agent
       '@agent-one/core':
         specifier: workspace:*
         version: link:../../core
-      openai:
-        specifier: ^7.4.0
-        version: 7.4.0
     devDependencies:
       '@types/node':
         specifier: ^26.1.2

@@ -23,7 +23,7 @@ import type {
     AgentMessage,
     AgentParadigm,
     AgentSpec,
-    Provider,
+    LLMClient,
 } from "@agent-one/core";
 import { createContext } from "./context-manager.ts";
 import { defaultParadigm } from "./engines/index.ts";
@@ -61,7 +61,7 @@ function toUserMessage(input: AgentInput): AgentMessage {
 class AgentImpl implements Agent {
     readonly id: string;
     readonly spec: AgentSpec;
-    provider: Provider;
+    provider: LLMClient;
     readonly context: AgentContext;
     readonly memory: AgentMemory;
     engine: AgentEngine;
@@ -86,6 +86,9 @@ class AgentImpl implements Agent {
     async run(): Promise<void> {
         while (!this.engine.done) {
             await this.engine.next();
+            if (this.deps.signal?.aborted) {
+                break;
+            }
         }
     }
 
@@ -104,7 +107,7 @@ class AgentImpl implements Agent {
         return new AgentImpl(this.spec, { ...this.deps, context }, this.paradigm);
     }
 
-    updateProvider(provider: Provider): void {
+    updateProvider(provider: LLMClient): void {
         this.deps.provider = provider;
         this.provider = provider;
     }

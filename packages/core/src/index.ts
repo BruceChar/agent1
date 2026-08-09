@@ -1,6 +1,7 @@
 export * from "./types.ts";
 export * from "./message.ts";
 export * from "./provider.ts";
+export * from "./client.ts";
 export * from "./tool.ts";
 export * from "./context.ts";
 export * from "./memory.ts";

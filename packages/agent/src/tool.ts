@@ -41,11 +41,20 @@ export function createBashTool(options?: BashToolOptions): AgentTool {
                 return { callId: "", output: "missing command", isError: true };
             }
             try {
-                const { stdout, stderr } = await execAsync(command, {
+                const execOptions: {
+                    cwd: string;
+                    timeout: number;
+                    maxBuffer: number;
+                    signal?: AbortSignal;
+                } = {
                     cwd: options?.cwd ?? process.cwd(),
                     timeout: options?.timeoutMs ?? 30_000,
                     maxBuffer: 4 * 1024 * 1024,
-                });
+                };
+                if (ctx.signal) {
+                    execOptions.signal = ctx.signal;
+                }
+                const { stdout, stderr } = await execAsync(command, execOptions);
                 const output = [stdout, stderr].filter(Boolean).join("\n");
                 return { callId: "", output: output || "(no output)", isError: false };
             } catch (error) {

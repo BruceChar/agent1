@@ -13,7 +13,6 @@
   "dependencies": {
     "@agent-one/agent": "workspace:*",
     "@agent-one/core": "workspace:*",
-    "@agent-one/provider-deepseek": "workspace:*",
     "commander": "^15.0.0"
   },
   "devDependencies": {

@@ -23,7 +23,8 @@
  */
 
 import type { AgentMessage } from "./message.ts";
-import type { Provider, ProviderUsage } from "./provider.ts";
+import type { LLMUsage } from "./provider.ts";
+import type { LLMClient } from "./client.ts";
 import type { AgentContext, ContextOptions } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
 import type { AgentStep, AgentStopReason } from "./state.ts";
@@ -54,7 +55,7 @@ export interface AgentRunResult {
     finalAnswer?: string;
     messages: AgentMessage[];
     steps: AgentStep[];
-    usage?: ProviderUsage;
+    usage?: LLMUsage;
     stopReason: AgentStopReason;
 }
 
@@ -66,7 +67,7 @@ export interface Agent {
     readonly id: string;
     readonly spec: AgentSpec;
     /** 当前 LLM 客户端实例（updateProvider 后更新）。 */
-    readonly provider: Provider;
+    readonly provider: LLMClient;
     readonly context: AgentContext;
     readonly memory: AgentMemory;
     /** 当前范式引擎（updateEngine 后更新）。 */
@@ -82,7 +83,7 @@ export interface Agent {
     cloneWithContext(): Agent;
 
     /** 执行中更换底层 LLM 客户端（model / maxTokens 等跟随 Provider）。 */
-    updateProvider(provider: Provider): void;
+    updateProvider(provider: LLMClient): void;
 
     /** 执行中更换范式引擎（当前 state 移交新引擎）。 */
     updateEngine(engine: AgentEngine): void;
