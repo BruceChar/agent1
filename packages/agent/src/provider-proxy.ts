@@ -1,69 +1,28 @@
 /**
- * LLM Proxy：LLMProvider 的装饰器（横切关注点代理）。
+ * LLMProvider 装饰器实现（横切关注点代理）。
  *
  * 设计红线（依赖倒置）：
  *   - Agent / Engine 只认识 LLMProvider 接口，不感知装饰器的存在；
  *   - 本装饰器实现 LLMProvider 接口，因此注入/替换时对上层完全透明；
- *   - 只做横切关注点：日志、监控、重试、超时、统一错误码、Token 计数；
+ *   - 只做横切关注点：日志、监控、重试、超时、统一错误码；
  *   - 不做业务状态：消息历史、上下文窗口、工具决策、对话状态一律不碰。
  *
  * 组装发生在 wiring 层（谁用谁包）：
  *   const provider = createProviderProxy({ provider: createDeepSeekProvider(), maxRetries: 2 });
  */
 
-import type { AgentLogger } from "./types.ts";
+import type { AgentLogger } from "@agent-one/core";
 import type {
     LLMProvider,
     LLMRequest,
     LLMResponse,
     LLMStreamChunk,
-} from "./provider.ts";
-import type { AgentMessage, MessageRole } from "./message.ts";
+} from "@agent-one/core";
+import type { AgentMessage, MessageRole } from "@agent-one/core";
+import { ProviderError } from "@agent-one/core";
+import type { ProviderErrorCode, ProviderErrorMapper } from "@agent-one/core";
 
-export type ProviderErrorCode =
-    | "rate_limit"
-    | "context_length_exceeded"
-    | "auth"
-    | "timeout"
-    | "network"
-    | "invalid_request"
-    | "provider_unavailable"
-    | "aborted"
-    | "unknown";
-
-const RETRYABLE_CODES: ReadonlySet<ProviderErrorCode> = new Set([
-    "rate_limit",
-    "timeout",
-    "network",
-    "provider_unavailable",
-]);
-
-export class ProviderError extends Error {
-    readonly code: ProviderErrorCode;
-    readonly retryable: boolean;
-    readonly cause?: unknown;
-
-    constructor(
-        code: ProviderErrorCode,
-        message: string,
-        options: { retryable?: boolean; cause?: unknown } = {},
-    ) {
-        super(message);
-        this.name = "ProviderError";
-        this.code = code;
-        this.retryable = options.retryable ?? RETRYABLE_CODES.has(code);
-        if (options.cause !== undefined) {
-            this.cause = options.cause;
-        }
-    }
-}
-
-/** 厂商错误 → ProviderError 的映射器（Adapter 可提供专属实现）。 */
-export interface ProviderErrorMapper {
-    map(error: unknown, request: LLMRequest): ProviderError;
-}
-
-/** 默认映射器：透传 ProviderError；其余按消息特征启发式归类。 */
+/** 默认映射器：透传 ProviderError；其余按消息特征启发式归类（实现层）。 */
 export const defaultErrorMapper: ProviderErrorMapper = {
     map(error, _request) {
         if (error instanceof ProviderError) {
@@ -228,7 +187,7 @@ export function createProviderProxy(options: ProviderProxyOptions): LLMProvider 
             } finally {
                 timed.cleanup();
             }
-        }
+        },
     };
 
     if (inner.listModels) {

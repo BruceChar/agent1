@@ -20,7 +20,9 @@ import type { AgentContext, ContextPolicy } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
 import type { AgentMessage } from "./message.ts";
 import type { LLMProvider, LLMResponse, LLMUsage } from "./provider.ts";
-import type { ToolCall, ToolRegistry, ToolResult, ToolSchema } from "./tool.ts";
+import type { ToolCall, ToolResult, ToolSchema } from "./tool.ts";
+import type { CapabilityRegistry } from "./capability.ts";
+import type { MessageBus } from "./bus.ts";
 import type { AgentLogger, Awaitable } from "./types.ts";
 import type { AgentOutput, AgentState, AgentStep } from "./state.ts";
 
@@ -55,12 +57,15 @@ export interface AgentObserver {
 export interface AgentDependencies {
     /**
      * 统一模型接入接口（LLMProvider）。重试 / 日志 / 错误映射等横切关注点
-     * 由组装层的装饰器（createProviderProxy，同样实现 LLMProvider）完成，引擎无感知。
+     * 由实现层的装饰器（createProviderProxy，同样实现 LLMProvider）完成，引擎无感知。
      */
     provider: LLMProvider;
     context: AgentContext;
     memory: AgentMemory;
-    tools: ToolRegistry;
+    /** 能力面（Tool / MCP / Function / Skill 统一）。 */
+    capabilities: CapabilityRegistry;
+    /** Agent 的唯一对外通信端口。 */
+    bus: MessageBus;
     /** 上下文窗口策略（pin / retail / compress）。 */
     policy?: ContextPolicy;
     logger?: AgentLogger;
@@ -136,7 +141,11 @@ export interface AgentParadigm {
     create(
         spec: AgentSpec,
         deps: AgentDependencies,
-        options?: { initialState?: AgentState },
+        options?: {
+            initialState?: AgentState;
+            /** 事件转发钩子：引擎事件经它上抛给 Agent 内核统一分发。 */
+            emit?: (event: AgentEvent) => void;
+        },
     ): AgentEngine;
 }
 

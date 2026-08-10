@@ -31,7 +31,34 @@ export type AgentPhase =
     | "error"
     | (string & {});
 
-export type AgentStopReason = "complete" | "max_steps" | "budget" | "aborted" | "error";
+export type AgentStopReason = "complete" | "max_steps" | "budget" | "aborted" | "error" | "terminated";
+
+/**
+ * 单次任务执行统计：run() / submit() 一轮执行的完整度量。
+ * 服务于结果呈现、预算决策与性能观测（stepCount 不再作为强制限制，而是数据）。
+ */
+export interface ExecutionStats {
+    /** 已执行步数。 */
+    stepCount: number;
+    /** 各阶段执行次数（think / act / observe …）。 */
+    byPhase: Record<string, number>;
+    /** LLM 调用次数。 */
+    llmCalls: number;
+    /** 工具调用次数。 */
+    toolCalls: number;
+    /** 工具执行失败次数。 */
+    toolErrors: number;
+    /** 累计 token 用量（跨步求和）。 */
+    usage: LLMUsage;
+    /** 开始时间戳（ms）。 */
+    startedAt: number;
+    /** 结束时间戳（ms）。 */
+    finishedAt: number;
+    /** 总耗时（ms）。 */
+    durationMs: number;
+    /** 最慢单步耗时（ms）。 */
+    slowestStepMs?: number;
+}
 
 /** 一步操作的声明式产物：引擎只消费这些，不直接执行。 */
 export interface AgentOutput {

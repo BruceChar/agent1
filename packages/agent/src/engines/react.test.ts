@@ -1,7 +1,12 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createAgent } from "../agent-maker.ts";
-import { createContext, createMemory, createToolRegistry } from "@agent-one/agent";
+import { createAgentRuntime } from "../agent-maker.ts";
+import {
+    createCapabilityRegistry,
+    createContext,
+    createMemory,
+    createMessageBus,
+} from "@agent-one/agent";
 import type { LLMProvider, LLMResponse, LLMStreamChunk } from "@agent-one/core";
 
 /** 第一轮给工具调用，第二轮给文本答案。 */
@@ -31,32 +36,34 @@ function twoPhaseProvider(): LLMProvider {
 }
 
 test("ReAct 完整流转：think(工具) → act → observe → think(答案) → done", async () => {
-    const tools = createToolRegistry([
+    const tools = createCapabilityRegistry([
         {
-            name: "bash",
-            description: "bash",
-            async execute() {
+            definition: { name: "bash", description: "bash", kind: "tool" },
+            async invoke() {
                 return { callId: "", output: "ls 输出" };
             },
         },
     ]);
-    const agent = await createAgent(
-        { name: "react", tools: ["bash"], maxSteps: 10 },
+    const runtime = createAgentRuntime(
+        { name: "react", tools: ["bash"] },
         {
             provider: twoPhaseProvider(),
             context: createContext(),
             memory: createMemory(),
-            tools,
+            capabilities: tools,
+            bus: createMessageBus(),
         },
     );
-    const result = await agent.run();
+    const result = await runtime.run();
 
     assert.equal(result.stopReason, "complete");
     assert.equal(result.finalAnswer, "完成");
     assert.deepEqual(result.steps.map((s) => s.phase), ["think", "act", "observe", "think"]);
     // 工具结果与最终答案都进了上下文
-    const toolMsg = agent.context.messages.find((m) => m.role === "tool");
+    const toolMsg = runtime.agent.context.messages.find((m) => m.role === "tool");
     assert.ok(toolMsg);
-    const finalMsg = agent.context.messages.find((m) => m.role === "assistant" && m.content.some((p) => p.type === "text"));
+    const finalMsg = runtime.agent.context.messages.find(
+        (m) => m.role === "assistant" && m.content.some((p) => p.type === "text"),
+    );
     assert.ok(finalMsg);
 });

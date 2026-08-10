@@ -1,147 +1,233 @@
 /**
- * Agent 实现：createAgent 是唯一的创建入口（core 只定义契约，不定义工厂）。
+ * Agent 内核实现 + AgentRuntime（Harness）。
  *
- * 用法：
- *   const agent = await createAgent(spec, deps);                    // 默认 ReAct
- *   const result = await agent.run();                               // 无参数启动，返回 AgentRunResult
- *   const result = await agent.submit({ text: "..." });             // 多轮会话：每轮提交输入并执行
+ * 分层（消息驱动的自治单元）：
+ *   - AgentImpl：内核。只做 接收 Message → 状态转换 → 产生 Message；
+ *     LLM Provider 由 runtime（范式引擎）经 effects 内部使用，Agent 不直接持有；
+ *     生命周期编排、预算执行、克隆、换引擎全部由外部 AgentRuntime 承担。
+ *   - AgentRuntimeImpl：Harness。持有 run / submit / clone / updateProvider /
+ *     updateEngine / 预算 Governor（外部监督者）/ bus 路由。
  *
- * 设计要点：
- *   - Agent 拥有自己的上下文：createAgent 从调用方快照复制，之后不再修改调用者对象；
- *   - 引擎只通过 EngineEffects 端口触达运行时（见 engines/shared.ts）；
- *   - 预算（steps / tokens / time）由 run() 统一执行，范式不再自行判断；
- *   - 可观测变化经 AgentEvent 发射给 deps.observers。
- *
- * 能力：
- *   - clone()：干净上下文 + 共享 provider / tools / memory，独立执行
- *   - cloneWithContext()：复制当前上下文快照
- *   - updateProvider()：更换模型接入（LLMProvider 接口，裸 Provider 或装饰器均可）
- *   - updateEngine()：更换范式引擎
+ * 依赖方向：core（契约）← agent（实现）。
  */
 
 import type {
     Agent,
+    AgentBudget,
     AgentContext,
+    AgentControl,
     AgentDependencies,
     AgentEngine,
     AgentEvent,
+    AgentId,
     AgentInput,
+    AgentLifecycle,
     AgentMemory,
     AgentMessage,
+    AgentObserver,
     AgentParadigm,
     AgentRunOptions,
     AgentRunResult,
+    AgentSpec,
     AgentStep,
     AgentStopReason,
-    AgentSpec,
+    CapabilityRegistry,
+    Envelope,
+    ExecutionStats,
     LLMProvider,
     LLMUsage,
+    MessageBus,
     MessagePart,
+    ToolResult,
 } from "@agent-one/core";
 import { createContext } from "./context-manager.ts";
 import { defaultParadigm } from "./engines/index.ts";
-import { lastAssistantText, randomId } from "./engines/shared.ts";
+import { lastAssistantText, randomId, toEngineError } from "./engines/shared.ts";
 
-export interface AgentCreateOptions {
-    /** 创建时注入的输入（写入 Agent 私有上下文；run() 无参数直接执行）。 */
-    input?: AgentInput;
-    /** 范式；缺省使用 defaultParadigm（ReAct）。 */
-    paradigm?: AgentParadigm;
-}
+/* ------------------------- MessageBus（本地实现） ------------------------- */
 
-/**
- * 创建 Agent：spec（声明式）+ deps（注入的运行时组件）+ 可选 input / paradigm。
- * Agent 的上下文是调用方上下文的快照副本，此后不会修改调用者持有的对象。
- */
-export async function createAgent(
-    spec: AgentSpec,
-    deps: AgentDependencies,
-    options?: AgentCreateOptions,
-): Promise<Agent> {
-    const paradigm = options?.paradigm ?? defaultParadigm;
-    const context = createContext(deps.context.sessionId);
-    context.restore(deps.context.snapshot());
-    const agentDeps: AgentDependencies = { ...deps, context };
-    if (options?.input) {
-        context.append(toUserMessage(options.input));
-    }
-    return new AgentImpl(spec, agentDeps, paradigm);
-}
-
-function toUserMessage(input: AgentInput): AgentMessage {
-    const content: MessagePart[] = [{ type: "text", text: input.text }];
-    if (input.attachments?.length) {
-        content.push(...input.attachments);
-    }
+/** 本地内存 MessageBus：send / subscribe 语义与分布式 Transport 一致。 */
+export function createMessageBus(): MessageBus {
+    const handlers = new Set<(envelope: Envelope) => void>();
     return {
-        id: randomId(),
-        role: "user",
-        content,
-        createdAt: Date.now(),
+        send(envelope) {
+            for (const handler of handlers) {
+                try {
+                    handler(envelope);
+                } catch {
+                    // 观察者异常不阻断投递
+                }
+            }
+        },
+        subscribe(handler) {
+            handlers.add(handler);
+            return () => {
+                handlers.delete(handler);
+            };
+        },
     };
 }
 
+/* ------------------------- 预算 Governor（外部监督者） ------------------------- */
+
+/**
+ * 预算监督者：订阅 step 事件累积执行统计，超限时通过 control.terminate(reason)
+ * 收敛 Agent。约束来自外部（Harness 注入），Agent 只暴露状态与收敛动作。
+ */
+export function createBudgetGovernor(budget: AgentBudget, control: AgentControl): AgentObserver {
+    let stepCount = 0;
+    let tokens = 0;
+    let lastStepAt = Date.now();
+    const startedAt = Date.now();
+    return {
+        onEvent(event) {
+            if (event.type !== "step") return;
+            stepCount += 1;
+            const now = Date.now();
+            const stepDuration = now - lastStepAt;
+            lastStepAt = now;
+            const usage = event.step.output.usage;
+            if (usage?.totalTokens) {
+                tokens += usage.totalTokens;
+            }
+            if (budget.maxSteps !== undefined && stepCount >= budget.maxSteps) {
+                control.terminate("max_steps");
+                return;
+            }
+            if (budget.maxTokens !== undefined && tokens >= budget.maxTokens) {
+                control.terminate("budget");
+                return;
+            }
+            if (budget.maxTimeMs !== undefined && now - startedAt >= budget.maxTimeMs) {
+                control.terminate("budget");
+                return;
+            }
+            if (budget.maxStepTimeMs !== undefined && stepDuration >= budget.maxStepTimeMs) {
+                control.terminate("budget");
+            }
+        },
+    };
+}
+
+/* ------------------------- 内核 Agent ------------------------- */
+
 class AgentImpl implements Agent {
-    readonly id: string;
+    readonly id: AgentId;
     readonly spec: AgentSpec;
-    provider: LLMProvider;
     readonly context: AgentContext;
     readonly memory: AgentMemory;
-    engine: AgentEngine;
+    readonly capabilities: CapabilityRegistry;
+    readonly bus: MessageBus;
+    readonly control: AgentControl;
+
     private readonly deps: AgentDependencies;
+    private readonly observersSet = new Set<AgentObserver>();
+    private runtimeState: AgentEngine;
+    private lifecycleState: AgentLifecycle = "idle";
+    private terminateReason: AgentStopReason | undefined;
     private paradigm: AgentParadigm;
 
-    constructor(
-        spec: AgentSpec,
-        deps: AgentDependencies,
-        paradigm: AgentParadigm,
-    ) {
+    constructor(spec: AgentSpec, deps: AgentDependencies, paradigm: AgentParadigm) {
+        this.spec = spec;
         this.deps = deps;
         this.paradigm = paradigm;
         this.id = spec.id ?? randomId();
-        this.spec = spec;
-        this.provider = deps.provider;
         this.context = deps.context;
         this.memory = deps.memory;
-        this.engine = paradigm.create(spec, deps);
+        this.capabilities = deps.capabilities;
+        this.bus = deps.bus;
+        for (const observer of deps.observers ?? []) {
+            this.observersSet.add(observer);
+        }
+        this.control = {
+            pause: () => {
+                if (this.lifecycleState === "running") this.lifecycleState = "paused";
+            },
+            resume: () => {
+                if (this.lifecycleState === "paused") this.lifecycleState = "idle";
+            },
+            terminate: (reason) => {
+                this.terminateReason = reason ?? "terminated";
+                if (this.lifecycleState !== "terminated") this.lifecycleState = "terminated";
+            },
+        };
+        this.runtimeState = paradigm.create(spec, deps, { emit: (event) => this.emit(event) });
     }
 
-    async run(): Promise<AgentRunResult> {
-        const steps: AgentStep[] = [];
-        let usage: LLMUsage | undefined;
-        let stopOverride: AgentStopReason | undefined;
-        const budget = this.spec.budget;
-        const maxSteps = this.spec.maxSteps ?? budget?.maxSteps;
-        const maxTokens = budget?.maxTokens;
-        const maxTimeMs = budget?.maxTimeMs;
-        const startedAt = Date.now();
+    get lifecycle(): AgentLifecycle {
+        return this.lifecycleState;
+    }
 
-        while (!this.engine.done) {
-            const step = await this.engine.next();
+    get runtime(): AgentEngine {
+        return this.runtimeState;
+    }
+
+    get observers(): readonly AgentObserver[] {
+        return [...this.observersSet];
+    }
+
+    attachObserver(observer: AgentObserver): () => void {
+        this.observersSet.add(observer);
+        return () => {
+            this.observersSet.delete(observer);
+        };
+    }
+
+    async step(stimulus?: AgentMessage, options: AgentRunOptions = {}): Promise<AgentMessage | undefined> {
+        if (this.lifecycleState === "terminated") return undefined;
+        if (options.signal !== undefined) this.deps.signal = options.signal;
+        if (this.lifecycleState === "paused") return undefined;
+
+        this.lifecycleState = "running";
+        this.terminateReason = undefined;
+        if (stimulus) {
+            this.context.append(stimulus);
+        }
+        await this.runtimeState.reset();
+
+        const steps: AgentStep[] = [];
+        const stats: ExecutionStats = {
+            stepCount: 0,
+            byPhase: {},
+            llmCalls: 0,
+            toolCalls: 0,
+            toolErrors: 0,
+            usage: {},
+            startedAt: Date.now(),
+            finishedAt: 0,
+            durationMs: 0,
+        };
+        let stopOverride: AgentStopReason | undefined;
+
+        while (!this.runtimeState.done) {
+            // 外部监督者（Governor / 宿主）的收敛动作在此生效
+            if (this.lifecycle === "terminated" || this.lifecycle === "paused") break;
+            const stepStart = Date.now();
+            const step = await this.runtimeState.next();
+            const stepDuration = Date.now() - stepStart;
             steps.push(step);
+            stats.stepCount = steps.length;
+            stats.byPhase[step.phase] = (stats.byPhase[step.phase] ?? 0) + 1;
+            if (stats.slowestStepMs === undefined || stepDuration > stats.slowestStepMs) {
+                stats.slowestStepMs = stepDuration;
+            }
             if (step.output.usage) {
-                usage = mergeUsage(usage, step.output.usage);
+                stats.llmCalls += 1;
+                stats.usage = mergeUsage(stats.usage, step.output.usage);
             }
-            // 预算集中执行：范式不再自行判断
-            if (maxSteps !== undefined && steps.length >= maxSteps) {
-                stopOverride = "max_steps";
-                break;
-            }
-            if (maxTokens !== undefined && (usage?.totalTokens ?? 0) >= maxTokens) {
-                stopOverride = "budget";
-                break;
-            }
-            if (maxTimeMs !== undefined && Date.now() - startedAt >= maxTimeMs) {
-                stopOverride = "budget";
-                break;
+            const toolResults = step.output.metadata?.toolResults as ToolResult[] | undefined;
+            if (toolResults?.length) {
+                stats.toolCalls += toolResults.length;
+                stats.toolErrors += toolResults.filter((result) => result.isError).length;
             }
             if (this.deps.signal?.aborted) {
                 stopOverride = "aborted";
                 break;
             }
         }
+        stats.finishedAt = Date.now();
+        stats.durationMs = stats.finishedAt - stats.startedAt;
 
-        // 最终答案：取最后一步 done.finalAnswer，缺省回退到本轮步骤产出的 assistant 文本
         let finalAnswer: string | undefined;
         let error: Error | undefined;
         for (const step of steps) {
@@ -158,71 +244,228 @@ class AgentImpl implements Agent {
             finalAnswer = lastAssistantText({ messages: runMessages });
         }
 
-        const state = this.engine.state;
-        const stopReason = stopOverride ?? state.stopReason ?? "complete";
+        const stopReason: AgentStopReason =
+            this.terminateReason ?? stopOverride ?? this.runtimeState.state.stopReason ?? "complete";
         const result: AgentRunResult = {
             messages: [...this.context.messages],
             steps,
+            stats,
             stopReason,
         };
         if (finalAnswer !== undefined) result.finalAnswer = finalAnswer;
-        if (usage) {
-            result.usage = usage;
-            this.emit({ type: "usage", usage });
-        }
         if (error) result.error = error;
+
+        this.lifecycleState =
+            this.lifecycle === "terminated"
+                ? "terminated"
+                : this.lifecycle === "paused"
+                  ? "paused"
+                  : "idle";
+        this.emit({ type: "usage", usage: stats.usage });
         this.emit({ type: "finished", result });
         if (error) {
             this.emit({ type: "error", error });
         }
-        return result;
+
+        if (finalAnswer !== undefined) {
+            return {
+                id: randomId(),
+                role: "assistant",
+                content: [{ type: "text", text: finalAnswer }],
+                createdAt: Date.now(),
+            };
+        }
+        return undefined;
     }
 
-    async submit(input: AgentInput, options: AgentRunOptions = {}): Promise<AgentRunResult> {
-        // 每轮信号覆盖注入（不传则沿用上一次）
-        if (options.signal !== undefined) this.deps.signal = options.signal;
-        // 新一轮任务：引擎回到初始状态（上下文 / 记忆 / 工具保留）
-        await this.engine.reset();
-        this.deps.context.append(toUserMessage(input));
-        return this.run();
+    async terminate(): Promise<void> {
+        this.control.terminate();
     }
 
-    clone(): Agent {
-        return new AgentImpl(
-            this.spec,
-            { ...this.deps, context: createContext(this.context.sessionId) },
-            this.paradigm,
-        );
+    /** 仅供 Harness 内部调用：更换范式引擎（当前状态移交新引擎）。 */
+    setParadigm(paradigm: AgentParadigm): void {
+        this.paradigm = paradigm;
+        this.runtimeState = paradigm.create(this.spec, this.deps, {
+            initialState: this.runtimeState.state,
+            emit: (event) => this.emit(event),
+        });
     }
 
-    cloneWithContext(): Agent {
-        const snapshot = this.context.snapshot();
-        const context = createContext(this.context.sessionId);
-        context.restore(snapshot);
-        return new AgentImpl(this.spec, { ...this.deps, context }, this.paradigm);
+    private emit(event: AgentEvent): void {
+        for (const observer of this.observersSet) {
+            try {
+                observer.onEvent(event);
+            } catch {
+                // 观察者异常不阻断执行
+            }
+        }
+    }
+}
+
+/* ------------------------- Harness（AgentRuntime） ------------------------- */
+
+export interface AgentRuntime {
+    readonly agent: Agent;
+    readonly bus: MessageBus;
+    /** 提交输入并执行一轮（写入上下文 → step）。 */
+    submit(input: AgentInput, options?: AgentRunOptions): Promise<AgentRunResult>;
+    /** 无新输入启动：直接驱动当前上下文一轮。 */
+    run(options?: AgentRunOptions): Promise<AgentRunResult>;
+    /** 更换模型接入（Agent 无感知；effects 每次读取 deps.provider）。 */
+    updateProvider(provider: LLMProvider): void;
+    /** 更换范式引擎（当前状态移交新引擎）。 */
+    updateEngine(paradigm: AgentParadigm): void;
+    /** 克隆：干净上下文，共享能力 / memory / provider / bus。 */
+    clone(): AgentRuntime;
+    cloneWith?(): AgentRuntime;
+    /** 克隆：复制当前上下文快照。 */
+    cloneWithContext(): AgentRuntime;
+    /** 启动消息路由：订阅 bus，把发给本 Agent 的消息喂给 step，回复发送方。 */
+    startRouting(): void;
+    dispose(): Promise<void>;
+}
+
+export interface AgentRuntimeOptions {
+    /** 创建时注入的输入（写入 Agent 私有上下文）。 */
+    input?: AgentInput;
+    /** 范式；缺省 defaultParadigm（ReAct）。 */
+    paradigm?: AgentParadigm;
+}
+
+/**
+ * 创建 AgentRuntime（Harness）：Agent 内核 + 私有上下文副本 + 预算 Governor。
+ * 不修改调用者持有的上下文对象。
+ */
+export function createAgentRuntime(
+    spec: AgentSpec,
+    deps: AgentDependencies,
+    options: AgentRuntimeOptions = {},
+): AgentRuntime {
+    return new AgentRuntimeImpl(spec, deps, options);
+}
+
+class AgentRuntimeImpl implements AgentRuntime {
+    readonly agent: AgentImpl;
+    readonly deps: AgentDependencies;
+    private readonly paradigm: AgentParadigm;
+
+    constructor(spec: AgentSpec, deps: AgentDependencies, options: AgentRuntimeOptions = {}) {
+        this.paradigm = options.paradigm ?? defaultParadigm;
+        const context = createContext(deps.context.sessionId);
+        context.restore(deps.context.snapshot());
+        this.deps = { ...deps, context };
+        if (options.input) {
+            context.append(toUserMessage(options.input));
+        }
+        this.agent = new AgentImpl(spec, this.deps, this.paradigm);
+        // 预算由外部 Governor 施加：Agent 只暴露状态与收敛动作
+        if (spec.budget) {
+            this.agent.attachObserver(createBudgetGovernor(spec.budget, this.agent.control));
+        }
+    }
+
+    get bus(): MessageBus {
+        return this.agent.bus;
+    }
+
+    async submit(input: AgentInput, options?: AgentRunOptions): Promise<AgentRunResult> {
+        return this.capture(() => this.agent.step(toUserMessage(input), options));
+    }
+
+    async run(options?: AgentRunOptions): Promise<AgentRunResult> {
+        return this.capture(() => this.agent.step(undefined, options));
     }
 
     updateProvider(provider: LLMProvider): void {
-        // 换整个模型接入面：装饰器同样实现 LLMProvider，组装后注入，Agent 无感知
         this.deps.provider = provider;
-        this.provider = provider;
     }
 
     updateEngine(paradigm: AgentParadigm): void {
-        // 新范式从当前状态继续（不认识的阶段由引擎自行回退到初始状态）
-        this.paradigm = paradigm;
-        this.engine = paradigm.create(this.spec, this.deps, { initialState: this.engine.state });
+        this.agent.setParadigm(paradigm);
+    }
+
+    clone(): AgentRuntime {
+        return new AgentRuntimeImpl(
+            this.agent.spec,
+            { ...this.deps, context: createContext(this.agent.context.sessionId) },
+            { paradigm: this.paradigm },
+        );
+    }
+
+    cloneWithContext(): AgentRuntime {
+        const snapshot = this.agent.context.snapshot();
+        const context = createContext(this.agent.context.sessionId);
+        context.restore(snapshot);
+        return new AgentRuntimeImpl(
+            this.agent.spec,
+            { ...this.deps, context },
+            { paradigm: this.paradigm },
+        );
+    }
+
+    startRouting(): void {
+        this.bus.subscribe((envelope) => {
+            if (envelope.to && envelope.to !== this.agent.id) return;
+            void this.agent.step(envelope.message).then((output) => {
+                if (output && envelope.from) {
+                    this.bus.send({
+                        id: randomId(),
+                        from: this.agent.id,
+                        to: envelope.from,
+                        message: output,
+                        timestamp: Date.now(),
+                    });
+                }
+            });
+        });
     }
 
     async dispose(): Promise<void> {
         // 当前实现无外部资源；provider / engine 连接由各自实现负责。
     }
 
-    private emit(event: AgentEvent): void {
-        for (const observer of this.deps.observers ?? []) {
-            observer.onEvent(event);
-        }
+    /** 执行一轮并捕获内核 finished 事件携带的 AgentRunResult。 */
+    private capture(execute: () => Promise<AgentMessage | undefined>): Promise<AgentRunResult> {
+        return new Promise((resolve, reject) => {
+            let result: AgentRunResult | undefined;
+            const unsubscribe = this.agent.attachObserver({
+                onEvent(event) {
+                    if (event.type === "finished") {
+                        result = event.result;
+                    }
+                },
+            });
+            execute().then(
+                () => {
+                    unsubscribe();
+                    if (result) {
+                        resolve(result);
+                    } else {
+                        reject(new Error("agent step finished without result"));
+                    }
+                },
+                (error: unknown) => {
+                    unsubscribe();
+                    reject(error instanceof Error ? error : toEngineError(error));
+                },
+            );
+        });
     }
+}
+
+/* ------------------------- 工具函数 ------------------------- */
+
+function toUserMessage(input: AgentInput): AgentMessage {
+    const content: MessagePart[] = [{ type: "text", text: input.text }];
+    if (input.attachments?.length) {
+        content.push(...input.attachments);
+    }
+    return {
+        id: randomId(),
+        role: "user",
+        content,
+        createdAt: Date.now(),
+    };
 }
 
 /** 把多步用量累加为整轮会话用量（prompt / completion / total 分别求和）。 */

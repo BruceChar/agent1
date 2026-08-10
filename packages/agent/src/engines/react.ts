@@ -10,6 +10,7 @@
 
 import type {
     AgentDependencies,
+    AgentEvent,
     AgentOutput,
     AgentParadigm,
     AgentPhaseHandlers,
@@ -31,7 +32,7 @@ type ReactLive = AgentState<"think"> | AgentState<"act"> | AgentState<"observe">
 type ReactState = ReactLive | AgentState<"done"> | AgentState<"error">;
 
 function initialReactState(spec: AgentSpec): ReactState {
-    return { phase: "think", stepCount: 0, maxSteps: spec.maxSteps ?? 10, data: {} };
+    return { phase: "think", stepCount: 0, data: {} };
 }
 
 function createHandlers(spec: AgentSpec): AgentPhaseHandlers<ReactLive> {
@@ -91,7 +92,12 @@ function createTransitions(): AgentStateTransition<ReactLive, ReactState> {
 }
 
 class ReactEngineImpl extends TypeStateEngine<ReactLive, ReactState> {
-    constructor(spec: AgentSpec, deps: AgentDependencies, initialState?: AgentState) {
+    constructor(
+        spec: AgentSpec,
+        deps: AgentDependencies,
+        initialState?: AgentState,
+        emit?: (event: AgentEvent) => void,
+    ) {
         super(
             spec,
             deps,
@@ -100,6 +106,7 @@ class ReactEngineImpl extends TypeStateEngine<ReactLive, ReactState> {
             initialReactState,
             initialState,
             (phase) => phase === "think" || phase === "act" || phase === "observe",
+            emit,
         );
     }
 }
@@ -108,6 +115,6 @@ class ReactEngineImpl extends TypeStateEngine<ReactLive, ReactState> {
 export const reactParadigm: AgentParadigm = {
     name: "react",
     create(spec, deps, options) {
-        return new ReactEngineImpl(spec, deps, options?.initialState);
+        return new ReactEngineImpl(spec, deps, options?.initialState, options?.emit);
     },
 };

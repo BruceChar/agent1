@@ -19,8 +19,8 @@ import type {
     AgentStateTransition,
     AgentStep,
     AgentStopReason,
-    AgentTool,
     AskRequest,
+    CapabilityInvokeContext,
     EngineEffects,
     EngineView,
     LLMFinishReason,
@@ -33,6 +33,7 @@ import type {
     ToolResult,
     ToolSchema,
 } from "@agent-one/core";
+import { computeContextStats } from "../context-manager.ts";
 
 export function randomId(): string {
     const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
@@ -81,7 +82,17 @@ export function toolMessage(results: ToolResult[]): AgentMessage {
 
 /** 组装引擎视角：模型可见消息（系统提示 + 记忆召回 + 上下文窗口）+ 白名单工具 schema。 */
 export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promise<EngineView> {
-    const view = deps.policy ? await deps.policy.buildView(deps.context) : null;
+    const contextLimit = resolveContextLimit(deps, spec);
+    const stats = computeContextStats(deps.context.messages, contextLimit);
+    const view = deps.policy
+        ? await deps.policy.buildView(deps.context, {
+              stats,
+              ...(contextLimit !== undefined ? { maxTokens: contextLimit } : {}),
+              ...(spec.budget?.compressThreshold !== undefined
+                  ? { compressThreshold: spec.budget.compressThreshold }
+                  : {}),
+          })
+        : null;
     const history = view ? [...view.messages] : [...deps.context.messages];
     const system = spec.systemPrompt ? [systemMessage(spec.systemPrompt)] : [];
     const recalled = await deps.memory.recall({ sessionId: deps.context.sessionId, limit: 10 });
@@ -93,8 +104,18 @@ export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promi
     }));
     return {
         messages: [...system, ...memoryMessages, ...history],
-        tools: deps.tools.toSchemas(spec.tools),
+        tools: deps.capabilities.toSchemas(spec.tools),
     };
+}
+
+/** 解析上下文窗口上限：budget.contextLimit 优先，缺省取 provider 默认模型能力。 */
+function resolveContextLimit(deps: AgentDependencies, spec: AgentSpec): number | undefined {
+    if (spec.budget?.contextLimit !== undefined) {
+        return spec.budget.contextLimit;
+    }
+    const modelId = deps.provider.defaultModel;
+    const model = modelId ? deps.provider.models.find((m) => m.id === modelId) : undefined;
+    return model?.capabilities.maxInputTokens;
 }
 
 /** 构造引擎能力句柄：只暴露 view / ask / execute 三个端口。 */
@@ -216,9 +237,9 @@ export async function executeToolCalls(
     const results: ToolResult[] = [];
     for (const call of calls) {
         emit({ type: "tool-call", call });
-        const tool = deps.tools.get(call.name);
+        const capability = deps.capabilities.get(call.name);
         const startedAt = Date.now();
-        if (!tool) {
+        if (!capability) {
             const result: ToolResult = {
                 callId: call.id,
                 output: `unknown tool: ${call.name}`,
@@ -249,10 +270,10 @@ export async function executeToolCalls(
             }
         }
         try {
-            const execCtx: Parameters<AgentTool["execute"]>[1] = { sessionId: deps.context.sessionId };
+            const execCtx: CapabilityInvokeContext = { sessionId: deps.context.sessionId };
             if (deps.signal) execCtx.signal = deps.signal;
             if (deps.logger) execCtx.log = deps.logger.log;
-            const toolResult = await tool.execute(call.arguments, execCtx);
+            const toolResult = await capability.invoke(call.arguments, execCtx);
             const result: ToolResult = {
                 callId: call.id,
                 output: toolResult.output,
@@ -301,7 +322,7 @@ export function nextLive<P extends AgentPhase>(
     current: AgentState,
     data: StateData,
 ): AgentState<P> {
-    return { phase, stepCount: current.stepCount + 1, maxSteps: current.maxSteps, data };
+    return { phase, stepCount: current.stepCount + 1, data };
 }
 
 export function nextTerminal(
@@ -310,7 +331,7 @@ export function nextTerminal(
     data: StateData,
     stopReason: AgentStopReason,
 ): AgentState<"done" | "error"> {
-    return { phase, stepCount: current.stepCount + 1, maxSteps: current.maxSteps, data, stopReason };
+    return { phase, stepCount: current.stepCount + 1, data, stopReason };
 }
 
 /** 根据 output.done 归一化到 done / error 终止状态。 */
@@ -340,6 +361,7 @@ export abstract class TypeStateEngine<Live extends AgentState, S extends AgentSt
     protected readonly makeInitial: (spec: AgentSpec) => S;
     protected readonly effects: EngineEffects;
     protected current: S;
+    private readonly emitEvent: (event: AgentEvent) => void;
 
     constructor(
         spec: AgentSpec,
@@ -349,13 +371,21 @@ export abstract class TypeStateEngine<Live extends AgentState, S extends AgentSt
         makeInitial: (spec: AgentSpec) => S,
         initialState?: AgentState,
         isLivePhase: (phase: AgentPhase) => boolean = () => true,
+        emit?: (event: AgentEvent) => void,
     ) {
         this.spec = spec;
         this.deps = deps;
         this.handlers = handlers;
         this.transitions = transitions;
         this.makeInitial = makeInitial;
-        this.effects = createEffects(deps, spec, (event) => this.emit(event));
+        this.emitEvent =
+            emit ??
+            ((event) => {
+                for (const observer of deps.observers ?? []) {
+                    observer.onEvent(event);
+                }
+            });
+        this.effects = createEffects(deps, spec, (event) => this.emitEvent(event));
         this.current = initialState && isLivePhase(initialState.phase) ? (initialState as S) : makeInitial(spec);
     }
 
@@ -410,8 +440,6 @@ export abstract class TypeStateEngine<Live extends AgentState, S extends AgentSt
     }
 
     private emit(event: AgentEvent): void {
-        for (const observer of this.deps.observers ?? []) {
-            observer.onEvent(event);
-        }
+        this.emitEvent(event);
     }
 }

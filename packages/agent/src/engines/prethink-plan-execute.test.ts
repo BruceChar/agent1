@@ -1,7 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createAgent } from "../agent-maker.ts";
-import { createContext, createMemory, createToolRegistry, prethinkPlanExecuteParadigm } from "@agent-one/agent";
+import { createAgentRuntime } from "../agent-maker.ts";
+import {
+    createCapabilityRegistry,
+    createContext,
+    createMemory,
+    createMessageBus,
+    prethinkPlanExecuteParadigm,
+} from "@agent-one/agent";
 import type { LLMProvider, LLMResponse, LLMStreamChunk } from "@agent-one/core";
 
 function ppeProvider(): LLMProvider {
@@ -23,17 +29,18 @@ function ppeProvider(): LLMProvider {
 }
 
 test("PreThink-Plan-Execute 完整流转：prethink → plan → act → observe → done", async () => {
-const agent = await createAgent(
-    { name: "ppe" },
-    {
-        provider: ppeProvider(),
-        context: createContext(),
-        memory: createMemory(),
-        tools: createToolRegistry([]),
-    },
-    { paradigm: prethinkPlanExecuteParadigm },
-);
-    const result = await agent.run();
+    const runtime = createAgentRuntime(
+        { name: "ppe" },
+        {
+            provider: ppeProvider(),
+            context: createContext(),
+            memory: createMemory(),
+            capabilities: createCapabilityRegistry([]),
+            bus: createMessageBus(),
+        },
+        { paradigm: prethinkPlanExecuteParadigm },
+    );
+    const result = await runtime.run();
 
     assert.equal(result.stopReason, "complete");
     assert.equal(result.finalAnswer, "执行完成");

@@ -11,6 +11,7 @@
 
 import type {
     AgentDependencies,
+    AgentEvent,
     AgentOutput,
     AgentParadigm,
     AgentPhaseHandlers,
@@ -156,7 +157,12 @@ function createTransitions(): AgentStateTransition<PpeLive, PpeState> {
 }
 
 class PrethinkPlanExecuteEngine extends TypeStateEngine<PpeLive, PpeState> {
-    constructor(spec: AgentSpec, deps: AgentDependencies, initialState?: AgentState) {
+    constructor(
+        spec: AgentSpec,
+        deps: AgentDependencies,
+        initialState?: AgentState,
+        emit?: (event: AgentEvent) => void,
+    ) {
         super(
             spec,
             deps,
@@ -165,6 +171,7 @@ class PrethinkPlanExecuteEngine extends TypeStateEngine<PpeLive, PpeState> {
             initialPpeState,
             initialState,
             (phase) => phase === "prethink" || phase === "plan" || phase === "act" || phase === "observe",
+            emit,
         );
     }
 }
@@ -173,6 +180,6 @@ class PrethinkPlanExecuteEngine extends TypeStateEngine<PpeLive, PpeState> {
 export const prethinkPlanExecuteParadigm: AgentParadigm = {
     name: "prethink-plan-execute",
     create(spec, deps, options) {
-        return new PrethinkPlanExecuteEngine(spec, deps, options?.initialState);
+        return new PrethinkPlanExecuteEngine(spec, deps, options?.initialState, options?.emit);
     },
 };

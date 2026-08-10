@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test src/agent.test.ts src/engines/react.test.ts src/engines/prethink-plan-execute.test.ts"
+    "test": "node --experimental-strip-types --test src/agent.test.ts src/stats.test.ts src/engines/react.test.ts src/engines/prethink-plan-execute.test.ts"
   },
   "keywords": [],
   "author": "",

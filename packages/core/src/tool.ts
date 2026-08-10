@@ -1,14 +1,7 @@
 /**
- * 工具抽象：Agent 外部能力的受控入口。
- *
- * 边界：工具 = 名字 + 描述 + 参数 schema + 执行函数。实现可以是
- * bash/shell 命令、文件操作、HTTP 请求、MCP Server 等；
- * 引擎只看到 schema 与 ToolResult，不关心执行细节。
- *
- * 例：bash 工具 = 接收 { command: string }，执行子进程并返回 stdout/stderr。
+ * 工具调用的数据契约：模型发出的调用与回填结果（Provider 面）。
+ * Capability 统一抽象见 capability.ts。
  */
-
-import type { Awaitable, AgentLogger } from "./types.ts";
 
 export interface ToolCall {
     id: string;
@@ -30,24 +23,4 @@ export interface ToolSchema {
     description: string;
     /** JSON Schema。 */
     parameters?: Record<string, unknown>;
-}
-
-export interface ToolExecutionContext {
-    sessionId?: string;
-    signal?: AbortSignal;
-    log?: AgentLogger["log"];
-}
-
-export interface AgentTool extends ToolSchema {
-    execute(args: Record<string, unknown>, ctx: ToolExecutionContext): Awaitable<ToolResult>;
-}
-
-export interface ToolRegistry {
-    register(tool: AgentTool): void;
-    registerMany(tools: AgentTool[]): void;
-    unregister(name: string): boolean;
-    get(name: string): AgentTool | undefined;
-    list(): AgentTool[];
-    /** 按白名单过滤后的 schema 视图；缺省返回全部。 */
-    toSchemas(whitelist?: string[]): ToolSchema[];
 }

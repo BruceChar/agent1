@@ -15,9 +15,9 @@
  * 输入实现（TTY）：raw mode + keypress 状态机（command / menu / running 三态），
  * readline 仅用于非 TTY 管道输入；菜单字节不会被行解析器二次捕获。
  *
- * 关键设计：Agent 实例跨回合存活（只 createAgent 一次）。
- *   - 每轮输入经 agent.submit() 提交：引擎重置到初始状态，上下文 / 记忆 / 工具保留；
- *   - 切换 Provider / 引擎经 agent.updateProvider() / agent.updateEngine()，不重建 Agent。
+ * 关键设计：AgentRuntime（Harness）跨回合存活（只 createAgentRuntime 一次）。
+ *   - 每轮输入经 runtime.submit() 提交：内核 step 驱动引擎一轮，上下文 / 记忆 / 能力保留；
+ *   - 切换 Provider / 引擎经 runtime.updateProvider() / runtime.updateEngine()，不重建。
  *
  * 流式输出：assistant 文本逐字打印（订阅 AgentEvent 事件流）。
  */
@@ -28,20 +28,21 @@ import readline from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import {
     bashTool,
-    createAgent,
+    createAgentRuntime,
+    createCapabilityRegistry,
     createContext,
     createDeepSeekProvider,
     createMemory,
-    createToolRegistry,
+    createMessageBus,
+    createProviderProxy,
     DEEPSEEK_V4_FLASH,
     DEEPSEEK_V4_PRO,
     defaultParadigm,
     prethinkPlanExecuteParadigm,
     reactParadigm,
 } from "@agent-one/agent";
-import { createProviderProxy } from "@agent-one/core";
+import type { AgentRuntime } from "@agent-one/agent";
 import type {
-    Agent,
     AgentDependencies,
     AgentObserver,
     AgentParadigm,
@@ -64,7 +65,7 @@ let paradigm: AgentParadigm =
 
 const spec: AgentSpec = {
     name: "cli",
-    systemPrompt: "你是一个终端助手。优先用 bash 工具完成用户任务，最后用中文简洁回答。",
+    systemPrompt: "you are a smart agent, you can use tools to help you complete tasks",
     tools: ["bash"],
 };
 
@@ -76,7 +77,7 @@ interface ProviderOption {
     create(): LLMProvider;
 }
 
-/** 可选 Provider：切换 = agent.updateProvider(组装好的装饰器)，不重建 Agent。 */
+/** 可选 Provider：切换 = runtime.updateProvider(组装好的装饰器)，不重建。 */
 const providerOptions: ProviderOption[] = [
     {
         name: "DeepSeek V4 Flash",
@@ -104,7 +105,7 @@ interface EngineOption {
     paradigm: AgentParadigm;
 }
 
-/** 可选范式引擎：切换 = agent.updateEngine(paradigm)，当前状态移交新引擎。 */
+/** 可选范式引擎：切换 = runtime.updateEngine(paradigm)，当前状态移交新引擎。 */
 const engineOptions: EngineOption[] = [
     { name: "react", description: "ReAct：think → act → observe", paradigm: reactParadigm },
     {
@@ -148,12 +149,16 @@ const cliObserver: AgentObserver = {
             }
             case "finished": {
                 const result = event.result;
+                if (result.stopReason === "aborted") {
+                    console.log("\n(Interrupted)");
+                    break;
+                }
+                const s = result.stats;
+                const detail = ` · ${s.stepCount} 步 · ${s.llmCalls} LLM · ${s.toolCalls} 工具 · ${
+                    s.usage.totalTokens ?? 0
+                } tokens · ${(s.durationMs / 1000).toFixed(1)}s`;
                 console.log(
-                    result.stopReason === "aborted"
-                        ? "\n(Interrupted)"
-                        : result.error
-                          ? `\n[error] ${result.error.message}`
-                          : `\n[${result.stopReason}]`,
+                    result.error ? `\n[error] ${result.error.message}${detail}` : `\n[${result.stopReason}]${detail}`,
                 );
                 break;
             }
@@ -167,13 +172,14 @@ const cliObserver: AgentObserver = {
 const baseDeps: Omit<AgentDependencies, "signal" | "provider"> = {
     context: createContext(),
     memory: createMemory(),
-    tools: createToolRegistry([bashTool]),
+    capabilities: createCapabilityRegistry([bashTool]),
+    bus: createMessageBus(),
     observers: [cliObserver],
 };
 
 /* ------------------------- 模块状态 ------------------------- */
 
-let agent: Agent;
+let runtime: AgentRuntime;
 let currentProvider: LLMProvider;
 let running = false;
 let currentAbort: AbortController | undefined;
@@ -350,7 +356,7 @@ async function chooseProvider(): Promise<void> {
         return;
     }
     const next = providerOptions[index]!.create();
-    agent.updateProvider(next);
+    runtime.updateProvider(next);
     currentProvider = next;
     console.log(`→ Provider 已切换：${next.name}`);
 }
@@ -361,7 +367,7 @@ async function chooseEngine(): Promise<void> {
         return;
     }
     paradigm = engineOptions[index]!.paradigm;
-    agent.updateEngine(paradigm);
+    runtime.updateEngine(paradigm);
     console.log(`→ Engine 已切换：${paradigm.name}`);
 }
 
@@ -372,18 +378,18 @@ function switchParadigm(name: string): void {
         return;
     }
     paradigm = option.paradigm;
-    agent.updateEngine(paradigm);
+    runtime.updateEngine(paradigm);
     console.log(`→ Engine 已切换：${paradigm.name}`);
 }
 
-/** 执行一个回合：agent.submit()；渲染由事件观察者完成。Agent 实例跨回合复用。 */
+/** 执行一个回合：runtime.submit()；渲染由事件观察者完成。 */
 async function runTurn(prompt: string): Promise<void> {
     printer.reset();
     const controller = new AbortController();
     currentAbort = controller;
     running = true;
     try {
-        await agent.submit({ text: prompt }, { signal: controller.signal });
+        await runtime.submit({ text: prompt }, { signal: controller.signal });
     } finally {
         running = false;
         currentAbort = undefined;
@@ -490,7 +496,7 @@ async function cleanupAndExit(): Promise<void> {
     if (stdin.isTTY) {
         stdin.setRawMode(false);
     }
-    await agent?.dispose();
+    await runtime?.dispose();
     process.exit(0);
 }
 
@@ -499,12 +505,12 @@ async function cleanupAndExit(): Promise<void> {
 (async () => {
     // wiring：协议层（DeepSeek）→ 装饰器（重试 / 日志 / 错误映射）→ 注入 Agent
     currentProvider = providerOptions[0]!.create();
-    agent = await createAgent(spec, { ...baseDeps, provider: currentProvider });
+    runtime = await createAgentRuntime(spec, { ...baseDeps, provider: currentProvider });
 
     // 一次性问答模式：main.ts "<prompt>" 执行一个回合后退出
     if (promptArg) {
         await runTurn(promptArg);
-        await agent.dispose();
+        await runtime.dispose();
         return;
     }
 

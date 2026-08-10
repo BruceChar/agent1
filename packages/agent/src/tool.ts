@@ -1,15 +1,15 @@
 /**
- * 工具实现：bash / shell 命令工具 + 内存 ToolRegistry。
+ * 能力实现：bash / shell 命令 Capability + 内存 CapabilityRegistry。
  *
- * bash 工具的边界：接收 { command: string }，在子进程执行并返回
- * stdout/stderr；非零退出码包装为 isError 的 ToolResult。
+ * bash 的边界：接收 { command: string }，子进程执行并返回 stdout/stderr；
+ * 非零退出码包装为 isError 的 ToolResult。审批由运行时 approveTool 钩子拦截。
  */
 
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import type {
-    AgentTool,
-    ToolRegistry,
+    Capability,
+    CapabilityRegistry,
     ToolResult,
     ToolSchema,
 } from "@agent-one/core";
@@ -23,18 +23,22 @@ export interface BashToolOptions {
     timeoutMs?: number;
 }
 
-export function createBashTool(options?: BashToolOptions): AgentTool {
+export function createBashTool(options?: BashToolOptions): Capability {
     return {
-        name: "bash",
-        description: "执行一条 shell 命令并返回 stdout/stderr。参数：{ command: string }",
-        parameters: {
-            type: "object",
-            properties: {
-                command: { type: "string", description: "要执行的 shell 命令" },
+        definition: {
+            name: "bash",
+            description: "执行一条 shell 命令并返回 stdout/stderr。参数：{ command: string }",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    command: { type: "string", description: "要执行的 shell 命令" },
+                },
+                required: ["command"],
             },
-            required: ["command"],
+            kind: "tool",
+            metadata: { latencyMs: options?.timeoutMs ?? 30_000 },
         },
-        async execute(args, ctx): Promise<ToolResult> {
+        async invoke(args, ctx): Promise<ToolResult> {
             const command = typeof args.command === "string" ? args.command.trim() : "";
             ctx.log?.("info", `bash: ${command}`);
             if (!command) {
@@ -68,17 +72,17 @@ export function createBashTool(options?: BashToolOptions): AgentTool {
     };
 }
 
-export function createToolRegistry(tools: AgentTool[] = []): ToolRegistry {
-    const map = new Map<string, AgentTool>();
-    for (const tool of tools) {
-        map.set(tool.name, tool);
+export function createCapabilityRegistry(capabilities: Capability[] = []): CapabilityRegistry {
+    const map = new Map<string, Capability>();
+    for (const capability of capabilities) {
+        map.set(capability.definition.name, capability);
     }
     return {
-        register(tool) {
-            map.set(tool.name, tool);
+        register(capability) {
+            map.set(capability.definition.name, capability);
         },
         registerMany(items) {
-            for (const tool of items) map.set(tool.name, tool);
+            for (const item of items) map.set(item.definition.name, item);
         },
         unregister(name) {
             return map.delete(name);
@@ -91,11 +95,14 @@ export function createToolRegistry(tools: AgentTool[] = []): ToolRegistry {
         },
         toSchemas(whitelist) {
             const schemas: ToolSchema[] = [];
-            for (const tool of map.values()) {
-                if (whitelist && !whitelist.includes(tool.name)) continue;
-                const schema: ToolSchema = { name: tool.name, description: tool.description };
-                if (tool.parameters) {
-                    schema.parameters = tool.parameters;
+            for (const capability of map.values()) {
+                if (whitelist && !whitelist.includes(capability.definition.name)) continue;
+                const schema: ToolSchema = {
+                    name: capability.definition.name,
+                    description: capability.definition.description,
+                };
+                if (capability.definition.inputSchema) {
+                    schema.parameters = capability.definition.inputSchema;
                 }
                 schemas.push(schema);
             }
@@ -104,7 +111,7 @@ export function createToolRegistry(tools: AgentTool[] = []): ToolRegistry {
     };
 }
 
-export const bashTool: AgentTool = createBashTool();
+export const bashTool: Capability = createBashTool();
 
-/** 默认工具集：bash。 */
-export const defaultTools: AgentTool[] = [bashTool];
+/** 默认能力集：bash。 */
+export const defaultCapabilities: Capability[] = [bashTool];

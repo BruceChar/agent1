@@ -12,7 +12,7 @@
  */
 
 import type { AgentLogger, LLMProvider, ProviderModel } from "@agent-one/core";
-import { createProviderProxy } from "@agent-one/core";
+import { createProviderProxy } from "../provider-proxy.ts";
 import { createOpenAICompatibleProvider } from "./openai-adapter.ts";
 
 export const DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
