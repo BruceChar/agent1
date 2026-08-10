@@ -4,26 +4,37 @@
  * 模式：
  *   - 一次性问答：node --experimental-strip-types apps/cli/main.ts "用 bash 列出当前目录"
  *   - 交互聊天：  node --experimental-strip-types apps/cli/main.ts
- *                 （Ctrl+C 中断当前回合；/exit 或 Ctrl+D 退出；/paradigm 切换范式）
+ *                 （Ctrl+C 中断当前回合；Ctrl+D / /exit 退出）
+ *
+ * 交互式命令：
+ *   /provider    打开 Provider 选择菜单（↑/↓ 移动、回车/数字选择、0/q 跳过）
+ *   /engine      打开范式引擎选择菜单
+ *   /paradigm <name>  快捷切换范式（react | prethink-plan-execute）
+ *   /help        显示帮助
+ *
+ * 输入实现（TTY）：raw mode + keypress 状态机（command / menu / running 三态），
+ * readline 仅用于非 TTY 管道输入；菜单字节不会被行解析器二次捕获。
  *
  * 关键设计：Agent 实例跨回合存活（只 createAgent 一次）。
  *   - 每轮输入经 agent.submit() 提交：引擎重置到初始状态，上下文 / 记忆 / 工具保留；
- *   - 切换范式经 agent.updateEngine()，切换模型接入经 agent.updateProvider()，
- *     不重建 Agent；Agent 只认 LLMProvider 接口。
+ *   - 切换 Provider / 引擎经 agent.updateProvider() / agent.updateEngine()，不重建 Agent。
  *
  * 流式输出：assistant 文本逐字打印（引擎经 onDelta 回调）。
  */
 
 import { program } from "commander";
+import { emitKeypressEvents } from "node:readline";
 import readline from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import {
     bashTool,
     createAgent,
     createContext,
-    createMemory,
     createDeepSeekProvider,
+    createMemory,
     createToolRegistry,
+    DEEPSEEK_V4_FLASH,
+    DEEPSEEK_V4_PRO,
     defaultParadigm,
     prethinkPlanExecuteParadigm,
     reactParadigm,
@@ -59,33 +70,266 @@ const spec: AgentSpec = {
     maxSteps: Number(options.steps),
 };
 
-/** wiring：协议层（DeepSeek）→ 装饰器（重试 / 日志 / 错误映射）→ 注入 Agent。 */
-const provider: LLMProvider = createProviderProxy({
-    provider: createDeepSeekProvider(),
-    maxRetries: 2,
-});
+/* ------------------------- Provider / 引擎注册表 ------------------------- */
 
-/** Agent 长期持有的依赖；signal / onDelta 每回合经 submit() 单独注入。 */
-const baseDeps: Omit<AgentDependencies, "signal" | "onDelta" | "onStep"> = {
-    provider,
+interface ProviderOption {
+    name: string;
+    description: string;
+    create(): LLMProvider;
+}
+
+/** 可选 Provider：切换 = agent.updateProvider(组装好的装饰器)，不重建 Agent。 */
+const providerOptions: ProviderOption[] = [
+    {
+        name: "DeepSeek V4 Flash",
+        description: "通用 / 高并发，默认模型 deepseek-v4-flash",
+        create: () =>
+            createProviderProxy({
+                provider: createDeepSeekProvider({ name: "DeepSeek V4 Flash", defaultModel: DEEPSEEK_V4_FLASH }),
+                maxRetries: 2,
+            }),
+    },
+    {
+        name: "DeepSeek V4 Pro",
+        description: "深度推理 / Agent 场景，默认模型 deepseek-v4-pro",
+        create: () =>
+            createProviderProxy({
+                provider: createDeepSeekProvider({ name: "DeepSeek V4 Pro", defaultModel: DEEPSEEK_V4_PRO }),
+                maxRetries: 2,
+            }),
+    },
+];
+
+interface EngineOption {
+    name: string;
+    description: string;
+    paradigm: AgentParadigm;
+}
+
+/** 可选范式引擎：切换 = agent.updateEngine(paradigm)，当前状态移交新引擎。 */
+const engineOptions: EngineOption[] = [
+    { name: "react", description: "ReAct：think → act → observe", paradigm: reactParadigm },
+    {
+        name: "prethink-plan-execute",
+        description: "PreThink → Plan → (Act → Observe)*",
+        paradigm: prethinkPlanExecuteParadigm,
+    },
+];
+
+/** Agent 长期持有的依赖；provider / signal / onDelta / onStep 按需注入。 */
+const baseDeps: Omit<AgentDependencies, "provider" | "signal" | "onDelta" | "onStep"> = {
     context: createContext(),
     memory: createMemory(),
     tools: createToolRegistry([bashTool]),
 };
 
+/* ------------------------- 模块状态 ------------------------- */
+
+let agent: Agent;
+let currentProvider: LLMProvider;
 let running = false;
 let currentAbort: AbortController | undefined;
 let messageCursor = 0;
+let closed = false;
+
+// 非 TTY 行模式（readline）
+let rl: readline.Interface | undefined;
+let pendingLine: ((line: string) => void) | undefined;
+
+// TTY keypress 模式
+let inputBuffer = "";
+interface MenuState {
+    title: string;
+    options: Array<{ name: string; description?: string }>;
+    cursor: number;
+    lines: number;
+    resolve: (index: number | undefined) => void;
+}
+let menu: MenuState | undefined;
 
 process.on("SIGINT", () => {
+    // TTY raw 模式下 Ctrl+C 由 keypress 处理，不会走到这里
     if (running) {
         stdout.write("\n(Interrupted)\n");
         currentAbort?.abort();
     } else {
         stdout.write("\n(Exiting)\n");
-        process.exit(0);
+        void cleanupAndExit();
     }
 });
+
+/* ------------------------- 交互式菜单 ------------------------- */
+
+/** 打开选择菜单（TTY 下保持选择环境，↑/↓ + 回车 + 数字；非 TTY 退回行输入）。 */
+function openMenu(
+    title: string,
+    options: Array<{ name: string; description?: string }>,
+): Promise<number | undefined> {
+    if (!stdin.isTTY) {
+        return fallbackLineMenu(title, options);
+    }
+    return new Promise((resolve) => {
+        menu = { title, options, cursor: 0, lines: 0, resolve };
+        drawMenu(menu);
+    });
+}
+
+/** 渲染菜单：已有渲染时上移光标重画，保持菜单原位。 */
+function drawMenu(state: MenuState): void {
+    const lines: string[] = [
+        `\n${state.title}`,
+        ...state.options.map((option, i) => {
+            const marker = i === state.cursor ? "▸" : " ";
+            const desc = option.description ? ` — ${option.description}` : "";
+            return `${marker} ${i + 1}) ${option.name}${desc}`;
+        }),
+        `${state.cursor === state.options.length ? "▸" : " "} 0) 跳过 / 退出`,
+        "（↑/↓ 移动，回车选择，输入编号直接选，q 跳过）",
+    ];
+    if (state.lines > 0) {
+        stdout.write(`\x1b[${state.lines}A`);
+    }
+    for (const line of lines) {
+        stdout.write(`\r\x1b[K${line}\n`);
+    }
+    state.lines = lines.length;
+}
+
+/** 结束菜单并回到输入态。 */
+function finishMenu(index: number | undefined): void {
+    if (!menu) return;
+    const state = menu;
+    menu = undefined;
+    state.resolve(index);
+}
+
+/** 菜单按键处理（TTY raw keypress）。 */
+function handleMenuKey(str: string | undefined, key: { name?: string; ctrl?: boolean }): void {
+    const state = menu;
+    if (!state) return;
+    const count = state.options.length + 1;
+    if (key.ctrl && key.name === "c") {
+        stdout.write("\n");
+        finishMenu(undefined);
+        return;
+    }
+    if (key.name === "up") {
+        state.cursor = (state.cursor - 1 + count) % count;
+        drawMenu(state);
+        return;
+    }
+    if (key.name === "down") {
+        state.cursor = (state.cursor + 1) % count;
+        drawMenu(state);
+        return;
+    }
+    if (key.name === "escape" || str === "q" || str === "Q") {
+        finishMenu(undefined);
+        return;
+    }
+    if (key.name === "return" || key.name === "enter") {
+        finishMenu(state.cursor < state.options.length ? state.cursor : undefined);
+        return;
+    }
+    if (str && /^[0-9]$/.test(str)) {
+        const n = Number(str);
+        if (n === 0) {
+            finishMenu(undefined);
+        } else if (n >= 1 && n <= state.options.length) {
+            finishMenu(n - 1);
+        }
+    }
+}
+
+/** 非 TTY 兜底：行输入选择（回车=第 1 项，输入编号回车，0/q 跳过）。 */
+async function fallbackLineMenu(
+    title: string,
+    options: Array<{ name: string; description?: string }>,
+): Promise<number | undefined> {
+    console.log(`\n${title}`);
+    options.forEach((option, i) => {
+        console.log(`  ${i + 1}) ${option.name}${option.description ? ` — ${option.description}` : ""}`);
+    });
+    console.log(`  0) 跳过 / 退出`);
+    for (;;) {
+        console.log(`输入编号选择 (1-${options.length}, 回车=第 1 项, 0/q=跳过)> `);
+        const line = (await readLine()).trim();
+        if (line === "q" || line === "Q" || line === "cancel" || line === "0") {
+            return undefined;
+        }
+        if (line === "") {
+            return 0;
+        }
+        const n = Number(line);
+        if (Number.isInteger(n) && n >= 1 && n <= options.length) {
+            return n - 1;
+        }
+        console.log(`无效输入，请输入 1-${options.length}、0 跳过或 q 取消`);
+    }
+}
+
+/** 非 TTY：读一行（由行事件 resolve）。 */
+function readLine(): Promise<string> {
+    return new Promise((resolve) => {
+        pendingLine = resolve;
+    });
+}
+
+/* ------------------------- 命令处理 ------------------------- */
+
+function printHelp(): void {
+    console.log(`
+当前运行时配置：
+  Provider：${currentProvider.name}
+  Engine：${paradigm.name}
+
+更新 Provider：
+  /provider        打开选择菜单（↑/↓ 移动，回车 / 编号选择，0/q 跳过）
+                    当前可选：${providerOptions.map((option) => option.name).join(" | ")}
+
+更新引擎：
+  /engine          打开选择菜单（同上）
+                    当前可选：${engineOptions.map((option) => option.name).join(" | ")}
+  /paradigm <name> 快捷切换范式：${engineOptions.map((option) => option.name).join(" | ")}
+
+会话控制：
+  /help            显示本帮助
+  /exit            退出（或 Ctrl+D / Ctrl+C）`);
+}
+
+async function chooseProvider(): Promise<void> {
+    const index = await openMenu("选择 Provider：", providerOptions);
+    if (index === undefined) {
+        return;
+    }
+    const next = providerOptions[index]!.create();
+    agent.updateProvider(next);
+    currentProvider = next;
+    console.log(`→ Provider 已切换：${next.name}`);
+}
+
+async function chooseEngine(): Promise<void> {
+    const index = await openMenu("选择范式引擎：", engineOptions);
+    if (index === undefined) {
+        return;
+    }
+    paradigm = engineOptions[index]!.paradigm;
+    agent.updateEngine(paradigm);
+    console.log(`→ Engine 已切换：${paradigm.name}`);
+}
+
+function switchParadigm(name: string): void {
+    const option = engineOptions.find((item) => item.name === name);
+    if (!option) {
+        console.log("未知范式：react | prethink-plan-execute");
+        return;
+    }
+    paradigm = option.paradigm;
+    agent.updateEngine(paradigm);
+    console.log(`→ Engine 已切换：${paradigm.name}`);
+}
+
+/* ------------------------- 回合执行 ------------------------- */
 
 /** 逐字打印 assistant 文本；首个片段前加前缀。 */
 function streamPrinter(): (text: string) => void {
@@ -106,7 +350,9 @@ function renderNewMessages(): void {
     messageCursor = all.length;
     for (const message of fresh) {
         for (const part of message.content) {
-            if (part.type === "text") continue;
+            if (part.type === "text" || part.type === "image" || part.type === "audio" || part.type === "video" || part.type === "file") {
+                continue;
+            }
             if (part.type === "tool-call") {
                 console.log(`→ ${part.call.name}(${JSON.stringify(part.call.arguments)})`);
             } else if (part.type === "tool-result") {
@@ -118,7 +364,7 @@ function renderNewMessages(): void {
 }
 
 /** 执行一个回合：agent.submit() → 输出工具轨迹与终止信息。Agent 实例本身跨回合复用。 */
-async function runTurn(agent: Agent, prompt: string, onDelta?: (text: string) => void): Promise<void> {
+async function runTurn(prompt: string, onDelta?: (text: string) => void): Promise<void> {
     const controller = new AbortController();
     currentAbort = controller;
     running = true;
@@ -146,55 +392,153 @@ async function runTurn(agent: Agent, prompt: string, onDelta?: (text: string) =>
     );
 }
 
-/** 切换范式：不重建 Agent，只换引擎（当前状态移交新引擎）。 */
-function switchParadigm(agent: Agent, name: string): void {
-    if (name === "react") {
-        paradigm = reactParadigm;
-    } else if (name === "prethink-plan-execute") {
-        paradigm = prethinkPlanExecuteParadigm;
-    } else {
-        console.log("unknown paradigm: react | prethink-plan-execute");
+/** 处理一行用户输入（命令或任务）。 */
+async function handleLine(text: string): Promise<void> {
+    if (!text) {
         return;
     }
-    agent.updateEngine(paradigm);
-    console.log(`Engine mode: ${paradigm.name}`);
+    if (text === "/exit" || text === "/quit" || text === "exit" || text === "quit") {
+        await cleanupAndExit();
+        return;
+    }
+    if (text === "/help" || text === "/h") {
+        printHelp();
+        return;
+    }
+    if (text.startsWith("/provider")) {
+        await chooseProvider();
+        return;
+    }
+    if (text.startsWith("/engine")) {
+        await chooseEngine();
+        return;
+    }
+    if (text.startsWith("/paradigm")) {
+        const name = text.split(/\s+/)[1];
+        if (name) {
+            switchParadigm(name);
+        } else {
+            await chooseEngine();
+        }
+        return;
+    }
+    await runTurn(text, streamPrinter());
 }
 
+/* ------------------------- 输入循环（TTY keypress / 非 TTY 行） ------------------------- */
+
+/** TTY：重绘输入行。 */
+function renderPrompt(): void {
+    if (closed || menu) return;
+    stdout.write(`\r\x1b[Kuser> ${inputBuffer}`);
+}
+
+/** 提交当前输入行。 */
+function submitLine(): void {
+    const line = inputBuffer;
+    inputBuffer = "";
+    stdout.write("\n");
+    if (!line.trim()) {
+        renderPrompt();
+        return;
+    }
+    void handleLine(line.trim()).then(() => {
+        if (!closed) renderPrompt();
+    });
+}
+
+/** TTY：统一 keypress 状态机（command / menu / running）。 */
+function handleKeypress(str: string | undefined, key: { name?: string; ctrl?: boolean; meta?: boolean }): void {
+    if (menu) {
+        handleMenuKey(str, key);
+        return;
+    }
+    if (running) {
+        // 回合执行中：只响应 Ctrl+C 中断
+        if (key.ctrl && key.name === "c") {
+            stdout.write("\n(Interrupted)\n");
+            currentAbort?.abort();
+        }
+        return;
+    }
+    if (key.ctrl && key.name === "c") {
+        stdout.write("\n(Exiting)\n");
+        void cleanupAndExit();
+        return;
+    }
+    if (key.ctrl && key.name === "d") {
+        stdout.write("\n");
+        void cleanupAndExit();
+        return;
+    }
+    if (key.name === "return" || key.name === "enter") {
+        submitLine();
+        return;
+    }
+    if (key.name === "backspace") {
+        inputBuffer = inputBuffer.slice(0, -1);
+        renderPrompt();
+        return;
+    }
+    if (str && str.length === 1 && !key.ctrl && !key.meta) {
+        inputBuffer += str;
+        renderPrompt();
+    }
+}
+
+async function cleanupAndExit(): Promise<void> {
+    if (closed) return;
+    closed = true;
+    if (stdin.isTTY) {
+        stdin.setRawMode(false);
+    }
+    await agent?.dispose();
+    process.exit(0);
+}
+
+/* ------------------------- 入口 ------------------------- */
+
 (async () => {
-    // Agent 跨回合存活：上下文 / 记忆 / 工具 / 引擎状态都保留在实例内
-    const agent = await createAgent(spec, baseDeps);
+    // wiring：协议层（DeepSeek）→ 装饰器（重试 / 日志 / 错误映射）→ 注入 Agent
+    currentProvider = providerOptions[0]!.create();
+    agent = await createAgent(spec, { ...baseDeps, provider: currentProvider });
 
     // 一次性问答模式：main.ts "<prompt>" 执行一个回合后退出
     if (promptArg) {
-        await runTurn(agent, promptArg, streamPrinter());
+        await runTurn(promptArg, streamPrinter());
         await agent.dispose();
         return;
     }
 
-    // TODO: read user config for interface prompt and session bias.
-    const rl = readline.createInterface({ input: stdin, output: stdout, prompt: "user> " });
-    console.log(`Engine mode: ${paradigm.name} | Provider: ${provider.name}`);
-    console.log("input /exit or Ctrl+D to exit, Ctrl+C to interrupt current turn, /paradigm <name> to switch");
-    rl.prompt();
-    for await (const line of rl) {
-        const text = line.trim();
-        if (!text) {
-            rl.prompt();
-            continue;
-        }
-        if (text === "/exit" || text === "/quit" || text === "exit" || text === "quit") {
-            break;
-        }
-        if (text.startsWith("/paradigm")) {
-            switchParadigm(agent, text.split(/\s+/)[1] ?? "");
-            rl.prompt();
-            continue;
-        }
-        await runTurn(agent, text, streamPrinter());
-        rl.prompt();
+    console.log(`Engine mode: ${paradigm.name} | Provider: ${currentProvider.name}`);
+    console.log("输入 /exit 或 Ctrl+D 退出；Ctrl+C 中断当前回合；/help 查看命令");
+
+    // 非 TTY（管道输入）：readline 行模式
+    if (!stdin.isTTY) {
+        rl = readline.createInterface({ input: stdin, output: stdout });
+        let lineQueue: Promise<void> = Promise.resolve();
+        rl.on("line", (line) => {
+            if (pendingLine) {
+                const resolve = pendingLine;
+                pendingLine = undefined;
+                resolve(line);
+                return;
+            }
+            // 串行处理：一行（含一个回合）完成后再处理下一行
+            lineQueue = lineQueue.then(() => handleLine(line.trim()));
+        });
+        rl.on("close", () => {
+            // 等排队的回合处理完再退出（EOF 不打断进行中的回合）
+            void lineQueue.then(() => cleanupAndExit());
+        });
+        return;
     }
-    rl.close();
-    await agent.dispose();
+
+    // TTY：raw keypress 状态机
+    emitKeypressEvents(stdin);
+    stdin.setRawMode(true);
+    stdin.on("keypress", handleKeypress);
+    renderPrompt();
 })().catch((err) => {
     console.error("Fatal error:", err);
     process.exit(1);

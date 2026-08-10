@@ -87,6 +87,10 @@ export function deepseekThinking(options: DeepSeekThinkingOptions = {}): Record<
 
 export interface DeepSeekProviderOptions {
     apiKey?: string;
+    /** 显示名（默认 "DeepSeek"）。 */
+    name?: string;
+    /** 默认模型（默认 deepseek-v4-flash）。 */
+    defaultModel?: string;
     models?: ProviderModel[];
     timeoutMs?: number;
 }
@@ -95,10 +99,10 @@ export function createDeepSeekProvider(options: DeepSeekProviderOptions = {}): L
     const apiKey = options.apiKey ?? process.env.DEEPSEEK_API_KEY;
     return createOpenAICompatibleProvider({
         id: "deepseek",
-        name: "DeepSeek",
+        name: options.name ?? "DeepSeek",
         apiKeyEnv: "DEEPSEEK_API_KEY",
         baseURL: DEEPSEEK_BASE_URL,
-        defaultModel: DEEPSEEK_DEFAULT_MODEL,
+        defaultModel: options.defaultModel ?? DEEPSEEK_DEFAULT_MODEL,
         models: options.models ?? deepseekModels,
         ...(apiKey ? { apiKey } : {}),
         ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
@@ -113,7 +117,7 @@ export const deepseekOpenAIProvider: LLMProvider = createDeepSeekProvider();
 
 /**
  * @deprecated 返回类型已是 LLMProvider（装饰器）。请用显式组装代替：
- *   createLLMProxy({ provider: createDeepSeekProvider(options), maxRetries: 2 })
+ *   createProviderProxy({ provider: createDeepSeekProvider(options), maxRetries: 2 })
  */
 export function createDeepSeekClient(
     options: DeepSeekProviderOptions & { logger?: AgentLogger; maxRetries?: number } = {},

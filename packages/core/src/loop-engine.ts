@@ -27,7 +27,7 @@ import type { AgentOutput, AgentState, AgentStep } from "./state.ts";
 export interface AgentDependencies {
     /**
      * 统一模型接入接口（LLMProvider）。重试 / 日志 / 错误映射等横切关注点
-     * 由组装层的装饰器（createLLMProxy，同样实现 LLMProvider）完成，引擎无感知。
+     * 由组装层的装饰器（createProviderProxy，同样实现 LLMProvider）完成，引擎无感知。
      */
     provider: LLMProvider;
     context: AgentContext;
