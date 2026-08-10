@@ -8,28 +8,20 @@
  * 统一一次性补全（ask）与流式补全（askStream），预留工具调用能力。
  */
 
+import type { AgentMessage } from "./message.ts";
 import type { ToolCall, ToolSchema } from "./tool.ts";
 
-export type ProviderRole = "system" | "user" | "assistant" | "tool";
+/** 模型可消费 / 生产的内容类型（联合类型，不再是裸 string）。 */
+export type ContentType = "text" | "image" | "audio" | "video" | "file";
 
-/** 与厂商无关的消息（OpenAI 兼容格式；Adapter 负责与厂商格式互转）。 */
-export interface ProviderMessage {
-    role: ProviderRole;
-    content: string;
-    /** assistant 请求调用工具。 */
-    toolCalls?: ToolCall[];
-    /** tool 角色回填时指向的调用 id。 */
-    toolCallId?: string;
-    /** assistant 思维链（DeepSeek v4 要求：带 tools 的轮次后续请求必须原样回传）。 */
-    reasoning?: string;
-    metadata?: Record<string, unknown>;
-}
-
-/** 通用请求参数；extra 容纳厂商特有参数（透传）。 */
+/**
+ * 通用请求参数；消息为全系统统一的 AgentMessage（单一货币），
+ * 厂商格式转换由 Adapter 完成；extra 容纳厂商特有参数（透传）。
+ */
 export interface LLMRequest {
     /** 缺省使用 provider.defaultModel。 */
     model?: string;
-    messages: ProviderMessage[];
+    messages: AgentMessage[];
     temperature?: number;
     maxTokens?: number;
     tools?: ToolSchema[];
@@ -41,6 +33,7 @@ export interface LLMRequest {
 export interface LLMUsage {
     promptTokens?: number;
     completionTokens?: number;
+    cacheTokens?: number;
     totalTokens?: number;
 }
 
@@ -68,12 +61,20 @@ export interface LLMStreamChunk {
     usage?: LLMUsage;
 }
 
-/** 静态能力描述。 */
+/** 模型能力描述：输入 / 输出两面，内容类型用联合类型约束。 */
 export interface ProviderCapabilities {
     supportsToolCalls: boolean;
     supportsStreaming: boolean;
-    maxTokens?: number;
-    supportedInputTypes?: string[];
+    /** 上下文窗口（输入 token 上限）。 */
+    maxInputTokens?: number;
+    /** 单次最大输出 token。 */
+    maxOutputTokens?: number;
+    /** 支持的输入内容类型。 */
+    inputTypes: ContentType[];
+    /** 支持的输出内容类型（如图像生成模型输出 image）。 */
+    outputTypes: ContentType[];
+    /** 是否支持结构化输出（JSON mode / schema）。 */
+    supportsStructuredOutput?: boolean;
 }
 
 export interface ProviderModel {

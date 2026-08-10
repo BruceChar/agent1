@@ -4,7 +4,12 @@
  * 模式：
  *   - 一次性问答：node --experimental-strip-types apps/cli/main.ts "用 bash 列出当前目录"
  *   - 交互聊天：  node --experimental-strip-types apps/cli/main.ts
- *                 （Ctrl+C 中断当前回合；/exit 或 Ctrl+D 退出）
+ *                 （Ctrl+C 中断当前回合；/exit 或 Ctrl+D 退出；/paradigm 切换范式）
+ *
+ * 关键设计：Agent 实例跨回合存活（只 createAgent 一次）。
+ *   - 每轮输入经 agent.submit() 提交：引擎重置到初始状态，上下文 / 记忆 / 工具保留；
+ *   - 切换范式经 agent.updateEngine()，切换模型接入经 agent.updateProvider()，
+ *     不重建 Agent；Agent 只认 LLMProvider 接口。
  *
  * 流式输出：assistant 文本逐字打印（引擎经 onDelta 回调）。
  */
@@ -16,18 +21,21 @@ import {
     bashTool,
     createAgent,
     createContext,
-    createDeepSeekClient,
     createMemory,
+    createDeepSeekProvider,
     createToolRegistry,
     defaultParadigm,
     prethinkPlanExecuteParadigm,
+    reactParadigm,
 } from "@agent-one/agent";
+import { createProviderProxy } from "@agent-one/core";
 import type {
+    Agent,
     AgentDependencies,
     AgentParadigm,
     AgentRunResult,
     AgentSpec,
-    LLMClient,
+    LLMProvider,
 } from "@agent-one/core";
 
 program
@@ -41,7 +49,7 @@ program
 program.parse();
 const options = program.opts();
 const promptArg = program.args[0];
-const paradigm: AgentParadigm =
+let paradigm: AgentParadigm =
     options.paradigm === "prethink-plan-execute" ? prethinkPlanExecuteParadigm : defaultParadigm;
 
 const spec: AgentSpec = {
@@ -51,11 +59,15 @@ const spec: AgentSpec = {
     maxSteps: Number(options.steps),
 };
 
-const client: LLMClient = createDeepSeekClient({ maxRetries: 2 });
+/** wiring：协议层（DeepSeek）→ 装饰器（重试 / 日志 / 错误映射）→ 注入 Agent。 */
+const provider: LLMProvider = createProviderProxy({
+    provider: createDeepSeekProvider(),
+    maxRetries: 2,
+});
 
-/** 跨回合共享的组件；signal / onDelta 每回合单独注入。 */
-const baseDeps: Omit<AgentDependencies, "signal" | "onDelta"> = {
-    provider: client,
+/** Agent 长期持有的依赖；signal / onDelta 每回合经 submit() 单独注入。 */
+const baseDeps: Omit<AgentDependencies, "signal" | "onDelta" | "onStep"> = {
+    provider,
     context: createContext(),
     memory: createMemory(),
     tools: createToolRegistry([bashTool]),
@@ -105,21 +117,20 @@ function renderNewMessages(): void {
     }
 }
 
-/** 执行一个回合：创建 Agent → run() → 输出工具轨迹与终止信息。 */
-async function runTurn(prompt: string, onDelta?: (text: string) => void): Promise<void> {
+/** 执行一个回合：agent.submit() → 输出工具轨迹与终止信息。Agent 实例本身跨回合复用。 */
+async function runTurn(agent: Agent, prompt: string, onDelta?: (text: string) => void): Promise<void> {
     const controller = new AbortController();
     currentAbort = controller;
     running = true;
     let result: AgentRunResult | undefined;
     try {
-        const deps: AgentDependencies = {
-            ...baseDeps,
-            ...(onDelta ? { onDelta } : {}),
-            signal: controller.signal,
-        };
-        const agent = await createAgent(spec, deps, { input: { text: prompt }, paradigm });
-        result = await agent.run();
-        await agent.dispose();
+        result = await agent.submit(
+            { text: prompt },
+            {
+                signal: controller.signal,
+                ...(onDelta ? { onDelta } : {}),
+            },
+        );
     } finally {
         running = false;
         currentAbort = undefined;
@@ -135,17 +146,35 @@ async function runTurn(prompt: string, onDelta?: (text: string) => void): Promis
     );
 }
 
+/** 切换范式：不重建 Agent，只换引擎（当前状态移交新引擎）。 */
+function switchParadigm(agent: Agent, name: string): void {
+    if (name === "react") {
+        paradigm = reactParadigm;
+    } else if (name === "prethink-plan-execute") {
+        paradigm = prethinkPlanExecuteParadigm;
+    } else {
+        console.log("unknown paradigm: react | prethink-plan-execute");
+        return;
+    }
+    agent.updateEngine(paradigm);
+    console.log(`Engine mode: ${paradigm.name}`);
+}
+
 (async () => {
+    // Agent 跨回合存活：上下文 / 记忆 / 工具 / 引擎状态都保留在实例内
+    const agent = await createAgent(spec, baseDeps);
+
     // 一次性问答模式：main.ts "<prompt>" 执行一个回合后退出
     if (promptArg) {
-        await runTurn(promptArg, streamPrinter());
+        await runTurn(agent, promptArg, streamPrinter());
+        await agent.dispose();
         return;
     }
 
     // TODO: read user config for interface prompt and session bias.
     const rl = readline.createInterface({ input: stdin, output: stdout, prompt: "user> " });
-    console.log(`Engine mode: ${paradigm.name} | Provider: ${client.provider.name}`);
-    console.log("input /exit or Ctrl+D to exit, Ctrl+C to interrupt current turn");
+    console.log(`Engine mode: ${paradigm.name} | Provider: ${provider.name}`);
+    console.log("input /exit or Ctrl+D to exit, Ctrl+C to interrupt current turn, /paradigm <name> to switch");
     rl.prompt();
     for await (const line of rl) {
         const text = line.trim();
@@ -156,10 +185,16 @@ async function runTurn(prompt: string, onDelta?: (text: string) => void): Promis
         if (text === "/exit" || text === "/quit" || text === "exit" || text === "quit") {
             break;
         }
-        await runTurn(text, streamPrinter());
+        if (text.startsWith("/paradigm")) {
+            switchParadigm(agent, text.split(/\s+/)[1] ?? "");
+            rl.prompt();
+            continue;
+        }
+        await runTurn(agent, text, streamPrinter());
         rl.prompt();
     }
     rl.close();
+    await agent.dispose();
 })().catch((err) => {
     console.error("Fatal error:", err);
     process.exit(1);

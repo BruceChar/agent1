@@ -1,5 +1,14 @@
 /**
- * LLM Client 抽象：在 LLMProvider 之上统一错误码、重试（指数退避）、日志与超时。
+ * LLM Proxy：LLMProvider 的装饰器（横切关注点代理）。
+ *
+ * 设计红线（依赖倒置）：
+ *   - Agent / Engine 只认识 LLMProvider 接口，不感知装饰器的存在；
+ *   - 本装饰器实现 LLMProvider 接口，因此注入/替换时对上层完全透明；
+ *   - 只做横切关注点：日志、监控、重试、超时、统一错误码、Token 计数；
+ *   - 不做业务状态：消息历史、上下文窗口、工具决策、对话状态一律不碰。
+ *
+ * 组装发生在 wiring 层（谁用谁包）：
+ *   const provider = createProviderProxy({ provider: createDeepSeekProvider(), maxRetries: 2 });
  */
 
 import type { AgentLogger } from "./types.ts";
@@ -8,8 +17,8 @@ import type {
     LLMRequest,
     LLMResponse,
     LLMStreamChunk,
-    ProviderMessage,
 } from "./provider.ts";
+import type { AgentMessage, MessageRole } from "./message.ts";
 
 export type ProviderErrorCode =
     | "rate_limit"
@@ -83,14 +92,8 @@ export const defaultErrorMapper: ProviderErrorMapper = {
     },
 };
 
-/** 引擎依赖的模型访问面：complete + completeStream（含重试 / 错误映射 / 日志）。 */
-export interface LLMClient {
-    readonly provider: LLMProvider;
-    complete(request: LLMRequest): Promise<LLMResponse>;
-    completeStream(request: LLMRequest): AsyncIterable<LLMStreamChunk>;
-}
-
-export interface LLMClientOptions {
+export interface ProviderProxyOptions {
+    /** 被装饰的底层 Provider（协议转换层）。 */
     provider: LLMProvider;
     logger?: AgentLogger;
     errorMapper?: ProviderErrorMapper;
@@ -148,27 +151,33 @@ function withTimeout(
     };
 }
 
-/** 默认 LLMClient 实现：指数退避重试 + 错误映射 + 日志 + 超时。 */
-export function createLLMClient(options: LLMClientOptions): LLMClient {
-    const provider = options.provider;
+/**
+ * LLMProvider 装饰器：重试（指数退避）+ 错误映射 + 日志 + 超时。
+ * 返回对象实现 LLMProvider 接口，对 Agent / Engine 完全透明。
+ */
+export function createProviderProxy(options: ProviderProxyOptions): LLMProvider {
+    const inner = options.provider;
     const logger = options.logger;
     const mapper = options.errorMapper ?? defaultErrorMapper;
     const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
     const baseDelay = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-    return {
-        provider,
+    const proxy: LLMProvider = {
+        id: inner.id,
+        name: inner.name,
+        models: inner.models,
+        ...(inner.defaultModel !== undefined ? { defaultModel: inner.defaultModel } : {}),
 
-        async complete(request) {
+        async ask(request) {
             const timed = withTimeout(request.signal, timeoutMs);
             let attempt = 0;
             try {
                 for (;;) {
                     try {
-                        const response = await provider.ask({ ...request, signal: timed.signal });
-                        logger?.log("debug", "llm.complete", {
-                            model: request.model ?? provider.defaultModel,
+                        const response = await inner.ask({ ...request, signal: timed.signal });
+                        logger?.log("debug", "llm.ask", {
+                            model: request.model ?? inner.defaultModel,
                             finishReason: response.finishReason,
                         });
                         return response;
@@ -188,7 +197,7 @@ export function createLLMClient(options: LLMClientOptions): LLMClient {
                             throw mapped;
                         }
                         const delay = baseDelay * 2 ** attempt;
-                        logger?.log("warn", "llm.complete.retry", {
+                        logger?.log("warn", "llm.ask.retry", {
                             code: mapped.code,
                             attempt,
                             delayMs: delay,
@@ -203,10 +212,10 @@ export function createLLMClient(options: LLMClientOptions): LLMClient {
             }
         },
 
-        async *completeStream(request) {
+        async *askStream(request) {
             const timed = withTimeout(request.signal, timeoutMs);
             try {
-                for await (const chunk of provider.askStream({ ...request, signal: timed.signal })) {
+                for await (const chunk of inner.askStream({ ...request, signal: timed.signal })) {
                     yield chunk;
                 }
             } catch (error) {
@@ -219,8 +228,13 @@ export function createLLMClient(options: LLMClientOptions): LLMClient {
             } finally {
                 timed.cleanup();
             }
-        },
+        }
     };
+
+    if (inner.listModels) {
+        proxy.listModels = () => inner.listModels!();
+    }
+    return proxy;
 }
 
 export interface AskSimpleOptions {
@@ -230,23 +244,34 @@ export interface AskSimpleOptions {
     maxTokens?: number;
 }
 
-/** 便捷文本入口：纯 prompt → 文本。 */
+/** 便捷文本入口：纯 prompt → 文本（接受任意 LLMProvider，含装饰器）。 */
 export async function askSimple(
-    client: LLMClient,
+    provider: LLMProvider,
     input: string,
     options: AskSimpleOptions = {},
 ): Promise<string> {
-    const messages: ProviderMessage[] = [];
+    const messages: AgentMessage[] = [];
     if (options.system) {
-        messages.push({ role: "system", content: options.system });
+        messages.push(textMessage("system", options.system));
     }
-    messages.push({ role: "user", content: input });
+    messages.push(textMessage("user", input));
 
     const request: LLMRequest = { messages };
     if (options.model !== undefined) request.model = options.model;
     if (options.temperature !== undefined) request.temperature = options.temperature;
     if (options.maxTokens !== undefined) request.maxTokens = options.maxTokens;
 
-    const response = await client.complete(request);
+    const response = await provider.ask(request);
     return response.content ?? "";
+}
+
+let messageSeq = 0;
+
+function textMessage(role: MessageRole, text: string): AgentMessage {
+    return {
+        id: `msg-${Date.now()}-${messageSeq++}`,
+        role,
+        content: [{ type: "text", text }],
+        createdAt: Date.now(),
+    };
 }

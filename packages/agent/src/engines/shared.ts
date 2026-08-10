@@ -6,7 +6,6 @@ import type {
     AgentDependencies,
     AgentEngine,
     AgentMessage,
-    LLMClient,
     AgentOutput,
     AgentPhase,
     AgentPhaseHandlers,
@@ -26,7 +25,6 @@ import type {
     ToolResult,
     ToolSchema,
 } from "@agent-one/core";
-import { defaultCodec } from "./codec.ts";
 
 export function randomId(): string {
     const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
@@ -57,7 +55,7 @@ export function assistantMessage(response: LLMResponse): AgentMessage {
         parts.push({ type: "tool-call", call });
     }
     const message: AgentMessage = { id: randomId(), role: "assistant", content: parts, createdAt: Date.now() };
-    // 思维链存入 metadata，后续轮次（尤其带 tools）经 codec 原样回传
+    // 思维链存入 metadata，后续轮次（尤其带 tools）由 Adapter 原样回传
     if (response.reasoning) {
         message.metadata = { reasoning: response.reasoning };
     }
@@ -88,14 +86,14 @@ export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promi
     return [...system, ...memoryMessages, ...history];
 }
 
-/** 调用 LLMClient，统一处理异常（错误原样返回，引擎可依据类型决策）。 */
+/** 调用 LLMProvider，统一处理异常（错误原样返回，引擎可依据类型决策）。 */
 export async function tryAsk(
     deps: AgentDependencies,
     messages: AgentMessage[],
     tools: ToolSchema[],
 ): Promise<{ response?: LLMResponse; error?: Error }> {
-    const codec = deps.codec ?? defaultCodec;
-    const request: LLMRequest = { messages: codec.toProvider(messages), tools };
+    // 单一消息货币：AgentMessage 直接进入 Provider 请求，厂商格式由 Adapter 转换
+    const request: LLMRequest = { messages, tools };
     if (deps.signal) {
         request.signal = deps.signal;
     }
@@ -103,7 +101,7 @@ export async function tryAsk(
         if (deps.onDelta) {
             return await tryAskStream(deps, request, deps.onDelta);
         }
-        const response = await deps.provider.complete(request);
+        const response = await deps.provider.ask(request);
         return { response };
     } catch (error) {
         return { error: toEngineError(error) };
@@ -122,7 +120,7 @@ async function tryAskStream(
     let finishReason: LLMFinishReason | undefined;
     const calls = new Map<string, ToolCall>();
 
-    for await (const chunk of deps.provider.completeStream(request)) {
+    for await (const chunk of deps.provider.askStream(request)) {
         if (chunk.contentDelta) {
             content += chunk.contentDelta;
             onDelta(chunk.contentDelta);
@@ -150,7 +148,7 @@ async function tryAskStream(
 
     const response: LLMResponse = {
         id: `stream-${Date.now()}`,
-        model: request.model ?? deps.provider.provider.defaultModel ?? "",
+        model: request.model ?? deps.provider.defaultModel ?? "",
         content,
         finishReason: finishReason ?? (calls.size > 0 ? "tool_calls" : "stop"),
     };

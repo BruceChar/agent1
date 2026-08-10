@@ -4,7 +4,6 @@
 
 import type { AgentParadigm } from "@agent-one/core";
 
-export * from "./codec.ts";
 export * from "./react.ts";
 export * from "./prethink-plan-execute.ts";
 

@@ -4,7 +4,7 @@
  * 边界划分：
  *   - AgentSpec      与 Provider 无关的声明式配置：
  *                    name / systemPrompt / 工具白名单 / maxSteps / 上下文选项
- *   - Provider       实际的 LLMClient 实例：ask / askSimple / askStream；
+ *   - Provider       LLMProvider 接口：ask / askSimple / askStream；
  *                    model / maxTokens / temperature 等与模型相关的配置
  *                    跟随 Provider，不进 AgentSpec
  *   - AgentEngine    范式实现（ReAct / PreThink-Plan-Execute / 自研），可整体替换
@@ -22,9 +22,8 @@
  * 依赖方向：core 只定义抽象，不引用任何其他包；实现依赖 core。
  */
 
-import type { AgentMessage } from "./message.ts";
-import type { LLMUsage } from "./provider.ts";
-import type { LLMClient } from "./client.ts";
+import type { AgentAttachment, AgentMessage } from "./message.ts";
+import type { LLMProvider, LLMUsage } from "./provider.ts";
 import type { AgentContext, ContextOptions } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
 import type { AgentStep, AgentStopReason } from "./state.ts";
@@ -49,6 +48,17 @@ export interface AgentSpec {
 export interface AgentInput {
     text: string;
     sessionId?: string;
+    /** 附加多模态内容（图片 / 音频 / 视频 / 文件，含结构化文件）。 */
+    attachments?: AgentAttachment[];
+}
+
+/** submit() 每轮运行选项：本轮信号与观察者（不传入则沿用上一次的设置）。 */
+export interface AgentRunOptions {
+    signal?: AbortSignal;
+    /** 推理文本增量回调（流式输出）。 */
+    onDelta?: (text: string) => void;
+    /** 每步完成回调（步骤事件）。 */
+    onStep?: (step: AgentStep) => void;
 }
 
 /** run() 的执行结果：结果、轨迹、用量与终止原因。 */
@@ -73,8 +83,8 @@ export interface AgentRunResult {
 export interface Agent {
     readonly id: string;
     readonly spec: AgentSpec;
-    /** 当前 LLM 客户端实例（updateProvider 后更新）。 */
-    readonly provider: LLMClient;
+    /** 当前模型接入（LLMProvider；可以是裸 Provider 或装饰器，Agent 无感知）。 */
+    readonly provider: LLMProvider;
     readonly context: AgentContext;
     readonly memory: AgentMemory;
     /** 当前范式引擎（updateEngine 后更新）。 */
@@ -83,14 +93,17 @@ export interface Agent {
     /** 启动执行：无参数，循环 engine.next() 直到 done，返回执行结果。 */
     run(): Promise<AgentRunResult>;
 
+    /** 提交一轮输入并执行：写入上下文 → 引擎重置到初始状态 → run()。多轮会话复用同一 Agent。 */
+    submit(input: AgentInput, options?: AgentRunOptions): Promise<AgentRunResult>;
+
     /** 克隆：干净上下文，共享 provider / tools / memory 等能力，可独立执行。 */
     clone(): Agent;
 
     /** 克隆：复制当前上下文快照，可独立执行。 */
     cloneWithContext(): Agent;
 
-    /** 执行中更换底层 LLM 客户端（model / maxTokens 等跟随 Provider）。 */
-    updateProvider(provider: LLMClient): void;
+    /** 执行中更换模型接入（传入组装好的 Provider / 装饰器；Agent 只认 LLMProvider 接口）。 */
+    updateProvider(provider: LLMProvider): void;
 
     /** 执行中更换范式：新引擎从当前状态继续（不认识的阶段则重新初始化）。 */
     updateEngine(paradigm: AgentParadigm): void;

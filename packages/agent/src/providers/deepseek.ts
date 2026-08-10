@@ -11,8 +11,8 @@
  *   - v4 拒绝 tool_choice="required"，引擎不会设置该参数。
  */
 
-import type { AgentLogger, LLMClient, LLMProvider, ProviderModel } from "@agent-one/core";
-import { createLLMClient } from "@agent-one/core";
+import type { AgentLogger, LLMProvider, ProviderModel } from "@agent-one/core";
+import { createProviderProxy } from "@agent-one/core";
 import { createOpenAICompatibleProvider } from "./openai-adapter.ts";
 
 export const DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
@@ -37,8 +37,11 @@ export const deepseekModels: ProviderModel[] = [
         capabilities: {
             supportsToolCalls: true,
             supportsStreaming: true,
-            maxTokens: DEEPSEEK_V4_FLASH_MAX_OUTPUT_TOKENS,
-            supportedInputTypes: ["text"],
+            maxInputTokens: 1_000_000,
+            maxOutputTokens: DEEPSEEK_V4_FLASH_MAX_OUTPUT_TOKENS,
+            inputTypes: ["text"],
+            outputTypes: ["text"],
+            supportsStructuredOutput: true,
         },
     },
     {
@@ -47,8 +50,11 @@ export const deepseekModels: ProviderModel[] = [
         capabilities: {
             supportsToolCalls: true,
             supportsStreaming: true,
-            maxTokens: DEEPSEEK_V4_PRO_MAX_OUTPUT_TOKENS,
-            supportedInputTypes: ["text"],
+            maxInputTokens: 1_000_000,
+            maxOutputTokens: DEEPSEEK_V4_PRO_MAX_OUTPUT_TOKENS,
+            inputTypes: ["text"],
+            outputTypes: ["text"],
+            supportsStructuredOutput: true,
         },
     },
 ];
@@ -67,7 +73,7 @@ export interface DeepSeekThinkingOptions {
  * 生成 DeepSeek v4 思考模式参数（OpenAI SDK 经 extra_body 透传）。
  *
  * 用法：
- *   client.complete({ messages, extra: deepseekThinking({ enabled: true, effort: "high" }) })
+ *   client.ask({ messages, extra: deepseekThinking({ enabled: true, effort: "high" }) })
  */
 export function deepseekThinking(options: DeepSeekThinkingOptions = {}): Record<string, unknown> {
     const extraBody: Record<string, unknown> = {
@@ -105,11 +111,14 @@ export function createDeepSeekProvider(options: DeepSeekProviderOptions = {}): L
  */
 export const deepseekOpenAIProvider: LLMProvider = createDeepSeekProvider();
 
-/** 便捷客户端：DeepSeek Provider + 统一错误 / 重试 / 日志。 */
+/**
+ * @deprecated 返回类型已是 LLMProvider（装饰器）。请用显式组装代替：
+ *   createLLMProxy({ provider: createDeepSeekProvider(options), maxRetries: 2 })
+ */
 export function createDeepSeekClient(
     options: DeepSeekProviderOptions & { logger?: AgentLogger; maxRetries?: number } = {},
-): LLMClient {
-    return createLLMClient({
+): LLMProvider {
+    return createProviderProxy({
         provider: createDeepSeekProvider(options),
         ...(options.logger ? { logger: options.logger } : {}),
         ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),

@@ -1,18 +1,47 @@
 /**
- * 消息抽象：Agent 与外界（用户、工具、模型、其他 Agent）交互的统一单元。
+ * 消息抽象：全系统唯一的消息货币（单一货币）。
  *
- * 边界：只描述“一条消息长什么样”，不关心存储、传输与厂商差异；
- * 厂商消息格式的差异由 MessageCodec 收敛（上层实现）。
+ * Agent、引擎、上下文与 Provider 请求全部流通同一种 Message：
+ *   - role 与内容片段（多模态 + 工具调用/结果）只在这里定义一次；
+ *   - 厂商消息格式的差异由 Provider Adapter 收敛，不存在独立的 Provider 消息模型。
  */
 
 import type { ToolCall, ToolResult } from "./tool.ts";
-import type { ProviderMessage } from "./provider.ts";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
 export interface TextPart {
     type: "text";
     text: string;
+}
+
+/** 图片片段：data 为 data URI / URL / base64。 */
+export interface ImagePart {
+    type: "image";
+    data: string;
+    mimeType?: string;
+}
+
+/** 音频片段：data 为 data URI / URL / base64。 */
+export interface AudioPart {
+    type: "audio";
+    data: string;
+    mimeType?: string;
+}
+
+/** 视频片段：data 为 data URI / URL / base64。 */
+export interface VideoPart {
+    type: "video";
+    data: string;
+    mimeType?: string;
+}
+
+/** 文件片段（含结构化文件，如 JSON / CSV / PDF）。 */
+export interface FilePart {
+    type: "file";
+    data: string;
+    name?: string;
+    mimeType?: string;
 }
 
 /** assistant 消息中声明要调用的工具。 */
@@ -27,8 +56,21 @@ export interface ToolResultPart {
     result: ToolResult;
 }
 
-/** 多模态内容片段（后续可扩展 image / audio 等）。 */
-export type MessagePart = TextPart | ToolCallPart | ToolResultPart;
+/** 会话消息内容片段（多模态 + 工具调用 / 结果）。 */
+export type MessagePart =
+    | TextPart
+    | ImagePart
+    | AudioPart
+    | VideoPart
+    | FilePart
+    | ToolCallPart
+    | ToolResultPart;
+
+/** 纯内容片段（排除工具调用 / 结果）；Adapter 映射厂商格式时使用。 */
+export type ContentPart = Exclude<MessagePart, ToolCallPart | ToolResultPart>;
+
+/** 用户可附加的内容（排除工具调用 / 结果）。 */
+export type AgentAttachment = ContentPart;
 
 export interface AgentMessage {
     id: string;
@@ -38,13 +80,4 @@ export interface AgentMessage {
     name?: string;
     createdAt: number;
     metadata?: Record<string, unknown>;
-}
-
-/**
- * 消息编解码器：AgentMessage ⇄ ProviderMessage。
- * 引擎只操作 AgentMessage，进出 Provider 时由此转换。
- */
-export interface MessageCodec {
-    toProvider(messages: AgentMessage[]): ProviderMessage[];
-    fromProvider(messages: ProviderMessage[]): AgentMessage[];
 }

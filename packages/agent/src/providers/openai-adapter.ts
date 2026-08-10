@@ -2,7 +2,7 @@
  * OpenAI 兼容协议适配器（基于 openai SDK）。
  *
  * 分层（依赖倒置）：
- *   Agent / Engine → LLMClient（重试 / 错误 / 日志）
+ *   Agent / Engine → LLMProxy 装饰器（重试 / 错误 / 日志，同样实现 LLMProvider）
  *     → LLMProvider（本文件：协议转换，只认 core 的 LLMProvider 接口）
  *     → openai SDK（第三方，唯一被引用的外部依赖）
  *
@@ -17,20 +17,24 @@ import type {
     ChatCompletionCreateParamsNonStreaming,
     ChatCompletionCreateParamsStreaming,
     ChatCompletionAssistantMessageParam,
+    ChatCompletionContentPart,
+    ChatCompletionContentPartText,
     ChatCompletionFunctionTool,
     ChatCompletionMessageParam,
     ChatCompletionMessageToolCall,
     ChatCompletionTool,
 } from "openai/resources/chat/completions/completions";
 import type {
+    AgentMessage,
+    ContentPart,
     LLMFinishReason,
     LLMProvider,
     LLMRequest,
     LLMResponse,
     LLMStreamChunk,
     LLMUsage,
+    MessagePart,
     ProviderErrorCode,
-    ProviderMessage,
     ProviderModel,
     ToolCall,
     ToolSchema,
@@ -156,36 +160,108 @@ function toChatBody(
     return base as ChatCompletionCreateParamsNonStreaming;
 }
 
-function toOpenAIMessages(messages: ProviderMessage[]): ChatCompletionMessageParam[] {
-    return messages.map((message) => {
+function toOpenAIMessages(messages: AgentMessage[]): ChatCompletionMessageParam[] {
+    return messages.flatMap((message): ChatCompletionMessageParam[] => {
+        const calls = message.content
+            .filter((part): part is Extract<MessagePart, { type: "tool-call" }> => part.type === "tool-call")
+            .map((part) => part.call);
+        const results = message.content
+            .filter((part): part is Extract<MessagePart, { type: "tool-result" }> => part.type === "tool-result")
+            .map((part) => part.result);
+        const content = message.content.filter(
+            (part): part is ContentPart => part.type !== "tool-call" && part.type !== "tool-result",
+        );
+
         switch (message.role) {
-            case "system":
-                return { role: "system", content: message.content };
-            case "user":
-                return { role: "user", content: message.content };
+            case "system": {
+                // OpenAI 的 system 消息只接受文本片段
+                return [{ role: "system", content: toOpenAITextParts(content) }];
+            }
+            case "user": {
+                return [{ role: "user", content: toOpenAIContent(content) }];
+            }
             case "assistant": {
                 const assistant: ChatCompletionAssistantMessageParam = {
                     role: "assistant",
-                    content: message.content || null,
+                    content: content.length > 0 ? toOpenAITextParts(content) : null,
                 };
-                if (message.toolCalls?.length) {
-                    assistant.tool_calls = message.toolCalls.map(toOpenAIToolCall);
+                if (calls.length > 0) {
+                    assistant.tool_calls = calls.map(toOpenAIToolCall);
                 }
                 // DeepSeek v4：带 tools 的思考轮次必须原样回传 reasoning_content，否则 400。
-                if (message.reasoning) {
+                const reasoning = message.metadata?.reasoning;
+                if (typeof reasoning === "string" && reasoning.length > 0) {
                     (assistant as ChatCompletionAssistantMessageParam & { reasoning_content?: string }).reasoning_content =
-                        message.reasoning;
+                        reasoning;
                 }
-                return assistant;
+                return [assistant];
             }
             case "tool": {
-                if (!message.toolCallId) {
-                    throw new ProviderError("invalid_request", "Tool messages require toolCallId");
+                if (results.length === 0) {
+                    throw new ProviderError("invalid_request", "Tool messages require tool results");
                 }
-                return { role: "tool", content: message.content, tool_call_id: message.toolCallId };
+                // 一条 tool 消息可携带多个结果 → 展开为多条 OpenAI tool 消息
+                return results.map((result) => ({
+                    role: "tool" as const,
+                    content: stringifyResult(result.output),
+                    tool_call_id: result.callId,
+                }));
             }
         }
     });
+}
+
+/** 多模态片段 → OpenAI 内容片段（text / image / audio；video / file 当前 chat 接口不支持）。 */
+function toOpenAIContent(parts: ContentPart[]): ChatCompletionContentPart[] {
+    return parts.map((part) => {
+        switch (part.type) {
+            case "text":
+                return { type: "text", text: part.text };
+            case "image":
+                return { type: "image_url", image_url: { url: part.data } };
+            case "audio":
+                return {
+                    type: "input_audio",
+                    input_audio: { data: part.data, format: audioFormat(part.mimeType) },
+                };
+            case "video":
+            case "file":
+                throw new ProviderError(
+                    "invalid_request",
+                    `OpenAI-compatible chat adapter does not support "${part.type}" content; ` +
+                        `check model capabilities.inputTypes before sending`,
+                );
+        }
+    });
+}
+
+/** 只允许文本片段（system / assistant 消息）。 */
+function toOpenAITextParts(parts: ContentPart[]): ChatCompletionContentPartText[] {
+    return parts.map((part) => {
+        if (part.type !== "text") {
+            throw new ProviderError(
+                "invalid_request",
+                `content type "${part.type}" is not allowed in this message role`,
+            );
+        }
+        return { type: "text", text: part.text };
+    });
+}
+
+/** 工具结果序列化为 OpenAI tool 消息的字符串 content。 */
+function stringifyResult(output: unknown): string {
+    return typeof output === "string" ? output : JSON.stringify(output);
+}
+
+/** mimeType → OpenAI input_audio format（wav / mp3）。 */
+function audioFormat(mimeType: string | undefined): "wav" | "mp3" {
+    const mime = mimeType?.toLowerCase() ?? "";
+    if (mime.includes("wav") || mime.includes("wave")) return "wav";
+    if (mime.includes("mp3")) return "mp3";
+    throw new ProviderError(
+        "invalid_request",
+        `unsupported audio mimeType "${mimeType ?? "(missing)"}"; expected audio/wav or audio/mpeg`,
+    );
 }
 
 function toOpenAIToolCall(call: ToolCall): ChatCompletionMessageToolCall {

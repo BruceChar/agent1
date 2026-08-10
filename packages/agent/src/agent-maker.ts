@@ -5,11 +5,12 @@
  *   const agent = await createAgent(spec, deps);                    // 默认 ReAct
  *   const agent = await createAgent(spec, deps, { paradigm: prethinkPlanExecuteParadigm });
  *   const result = await agent.run();                               // 无参数启动，返回 AgentRunResult
+ *   const result = await agent.submit({ text: "..." });             // 多轮会话：每轮提交输入并执行
  *
  * 能力：
  *   - clone()：干净上下文 + 共享 provider / tools / memory，独立执行
  *   - cloneWithContext()：复制当前上下文快照
- *   - updateProvider()：更换 LLM 客户端（引擎按需读取 deps.provider）
+ *   - updateProvider()：更换模型接入（LLMProvider 接口，裸 Provider 或装饰器均可）
  *   - updateEngine()：更换范式引擎
  */
 
@@ -22,11 +23,13 @@ import type {
     AgentMemory,
     AgentMessage,
     AgentParadigm,
+    AgentRunOptions,
     AgentRunResult,
     AgentStep,
     AgentSpec,
-    LLMClient,
+    LLMProvider,
     LLMUsage,
+    MessagePart,
 } from "@agent-one/core";
 import { createContext } from "./context-manager.ts";
 import { defaultParadigm } from "./engines/index.ts";
@@ -53,10 +56,14 @@ export async function createAgent(
 }
 
 function toUserMessage(input: AgentInput): AgentMessage {
+    const content: MessagePart[] = [{ type: "text", text: input.text }];
+    if (input.attachments?.length) {
+        content.push(...input.attachments);
+    }
     return {
         id: randomId(),
         role: "user",
-        content: [{ type: "text", text: input.text }],
+        content,
         createdAt: Date.now(),
     };
 }
@@ -64,7 +71,7 @@ function toUserMessage(input: AgentInput): AgentMessage {
 class AgentImpl implements Agent {
     readonly id: string;
     readonly spec: AgentSpec;
-    provider: LLMClient;
+    provider: LLMProvider;
     readonly context: AgentContext;
     readonly memory: AgentMemory;
     engine: AgentEngine;
@@ -135,6 +142,17 @@ class AgentImpl implements Agent {
         return result;
     }
 
+    async submit(input: AgentInput, options: AgentRunOptions = {}): Promise<AgentRunResult> {
+        // 每轮的信号与观察者覆盖注入（不传则沿用上一次）
+        if (options.signal !== undefined) this.deps.signal = options.signal;
+        if (options.onDelta !== undefined) this.deps.onDelta = options.onDelta;
+        if (options.onStep !== undefined) this.deps.onStep = options.onStep;
+        // 新一轮任务：引擎回到初始状态（上下文 / 记忆 / 工具保留）
+        await this.engine.reset();
+        this.deps.context.append(toUserMessage(input));
+        return this.run();
+    }
+
     clone(): Agent {
         return new AgentImpl(
             this.spec,
@@ -150,7 +168,8 @@ class AgentImpl implements Agent {
         return new AgentImpl(this.spec, { ...this.deps, context }, this.paradigm);
     }
 
-    updateProvider(provider: LLMClient): void {
+    updateProvider(provider: LLMProvider): void {
+        // 换整个模型接入面：装饰器同样实现 LLMProvider，组装后注入，Agent 无感知
         this.deps.provider = provider;
         this.provider = provider;
     }

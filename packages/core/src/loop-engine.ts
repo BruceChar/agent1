@@ -18,21 +18,21 @@
 import type { AgentSpec } from "./agent.ts";
 import type { AgentContext, ContextPolicy } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
-import type { MessageCodec } from "./message.ts";
-import type { LLMClient } from "./client.ts";
+import type { LLMProvider } from "./provider.ts";
 import type { ToolRegistry } from "./tool.ts";
 import type { AgentLogger } from "./types.ts";
 import type { AgentOutput, AgentState, AgentStep } from "./state.ts";
 
 /** 引擎的依赖注入面：spec（声明式）之外的运行时组件全部在此。 */
 export interface AgentDependencies {
-    /** LLMClient：含重试 / 错误映射 / 日志的模型访问面（底层 LLMProvider 由 client 持有）。 */
-    provider: LLMClient;
+    /**
+     * 统一模型接入接口（LLMProvider）。重试 / 日志 / 错误映射等横切关注点
+     * 由组装层的装饰器（createLLMProxy，同样实现 LLMProvider）完成，引擎无感知。
+     */
+    provider: LLMProvider;
     context: AgentContext;
     memory: AgentMemory;
     tools: ToolRegistry;
-    /** 厂商消息编解码（AgentMessage ⇄ ProviderMessage）。 */
-    codec?: MessageCodec;
     /** 上下文窗口策略（pin / retail / compress）。 */
     policy?: ContextPolicy;
     logger?: AgentLogger;
