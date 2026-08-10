@@ -12,6 +12,7 @@
 
 import type { AgentMessage } from "./message.ts";
 import type { MemoryRecord } from "./memory.ts";
+import type { LLMUsage } from "./provider.ts";
 import type { ToolCall, ToolResult } from "./tool.ts";
 
 /**
@@ -45,6 +46,8 @@ export interface AgentOutput {
         finalAnswer?: string;
         reason: AgentStopReason;
     };
+    /** 本步 LLM 调用用量（运行时累加为整轮会话用量）。 */
+    usage?: LLMUsage;
     metadata?: Record<string, unknown>;
 }
 

@@ -1,5 +1,5 @@
 /**
- * DeepSeek Provider：OpenAI 兼容协议适配器（基于 openai SDK）。
+ * OpenAI 兼容协议适配器（基于 openai SDK）。
  *
  * 分层（依赖倒置）：
  *   Agent / Engine → LLMClient（重试 / 错误 / 日志）
@@ -8,12 +8,12 @@
  *
  * 同一个 createOpenAICompatibleProvider 可覆盖 DeepSeek / Kimi / 智谱等
  * 兼容 OpenAI 协议的厂商，仅 baseURL / apiKey / models 不同。
+ * 厂商具体化（模型列表、思考模式参数等）见 ./deepseek.ts。
  */
 
 import OpenAI, { APIError } from "openai";
 import type {
     ChatCompletion,
-    ChatCompletionChunk,
     ChatCompletionCreateParamsNonStreaming,
     ChatCompletionCreateParamsStreaming,
     ChatCompletionAssistantMessageParam,
@@ -23,8 +23,6 @@ import type {
     ChatCompletionTool,
 } from "openai/resources/chat/completions/completions";
 import type {
-    AgentLogger,
-    LLMClient,
     LLMFinishReason,
     LLMProvider,
     LLMRequest,
@@ -37,34 +35,7 @@ import type {
     ToolCall,
     ToolSchema,
 } from "@agent-one/core";
-import { ProviderError, createLLMClient } from "@agent-one/core";
-
-export const DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
-export const DEEPSEEK_DEFAULT_MODEL = "deepseek-chat";
-export const DEEPSEEK_MAX_OUTPUT_TOKENS = 8192;
-
-export const deepseekModels: ProviderModel[] = [
-    {
-        id: "deepseek-chat",
-        name: "DeepSeek Chat",
-        capabilities: {
-            supportsToolCalls: true,
-            supportsStreaming: true,
-            maxTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
-            supportedInputTypes: ["text"],
-        },
-    },
-    {
-        id: "deepseek-reasoner",
-        name: "DeepSeek Reasoner",
-        capabilities: {
-            supportsToolCalls: false,
-            supportsStreaming: true,
-            maxTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
-            supportedInputTypes: ["text"],
-        },
-    },
-];
+import { ProviderError } from "@agent-one/core";
 
 export interface OpenAICompatibleConfig {
     /** 缺省从环境变量读取；未提供时调用会抛 ProviderError("auth")。 */
@@ -101,7 +72,7 @@ export function createOpenAICompatibleProvider(config: OpenAICompatibleConfig): 
         ...(defaultModel ? { defaultModel } : {}),
         models: config.models ?? [],
 
-        async complete(request): Promise<LLMResponse> {
+        async ask(request): Promise<LLMResponse> {
             const body = toChatBody(request, defaultModel, false) as ChatCompletionCreateParamsNonStreaming;
             try {
                 const completion = await getClient().chat.completions.create(body, { signal: request.signal });
@@ -111,7 +82,7 @@ export function createOpenAICompatibleProvider(config: OpenAICompatibleConfig): 
             }
         },
 
-        async *completeStream(request): AsyncIterable<LLMStreamChunk> {
+        async *askStream(request): AsyncIterable<LLMStreamChunk> {
             const body = toChatBody(request, defaultModel, true) as ChatCompletionCreateParamsStreaming;
             try {
                 const stream = await getClient().chat.completions.create(body, { signal: request.signal });
@@ -121,6 +92,11 @@ export function createOpenAICompatibleProvider(config: OpenAICompatibleConfig): 
                     const choice = chunk.choices[0];
                     const delta = choice?.delta;
                     const out: LLMStreamChunk = { contentDelta: delta?.content ?? "" };
+                    // 思维链增量（DeepSeek v4：reasoning_content 与 content 同级返回）
+                    const reasoning = (delta as { reasoning_content?: string | null } | undefined)?.reasoning_content;
+                    if (reasoning) {
+                        out.reasoningDelta = reasoning;
+                    }
                     for (const toolCall of delta?.tool_calls ?? []) {
                         const index = toolCall.index ?? 0;
                         let entry = pending.get(index);
@@ -171,6 +147,7 @@ function toChatBody(
         ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
         ...(request.tools?.length ? { tools: request.tools.map(toOpenAITool) } : {}),
         ...(request.stop?.length ? { stop: request.stop } : {}),
+        // 厂商特有参数透传：DeepSeek 思考模式经 extra_body 传入（见 deepseek.ts 的 deepseekThinking）
         ...(request.extra ?? {}),
     };
     if (stream) {
@@ -193,6 +170,11 @@ function toOpenAIMessages(messages: ProviderMessage[]): ChatCompletionMessagePar
                 };
                 if (message.toolCalls?.length) {
                     assistant.tool_calls = message.toolCalls.map(toOpenAIToolCall);
+                }
+                // DeepSeek v4：带 tools 的思考轮次必须原样回传 reasoning_content，否则 400。
+                if (message.reasoning) {
+                    (assistant as ChatCompletionAssistantMessageParam & { reasoning_content?: string }).reasoning_content =
+                        message.reasoning;
                 }
                 return assistant;
             }
@@ -332,43 +314,4 @@ function toProviderError(error: unknown): ProviderError {
         return new ProviderError("unknown", message, { cause: error });
     }
     return new ProviderError("unknown", String(error), { cause: error });
-}
-
-/* ------------------------- DeepSeek 具体化 ------------------------- */
-
-export interface DeepSeekProviderOptions {
-    apiKey?: string;
-    models?: ProviderModel[];
-    timeoutMs?: number;
-}
-
-export function createDeepSeekProvider(options: DeepSeekProviderOptions = {}): LLMProvider {
-    const apiKey = options.apiKey ?? process.env.DEEPSEEK_API_KEY;
-    return createOpenAICompatibleProvider({
-        id: "deepseek",
-        name: "DeepSeek",
-        apiKeyEnv: "DEEPSEEK_API_KEY",
-        baseURL: DEEPSEEK_BASE_URL,
-        defaultModel: DEEPSEEK_DEFAULT_MODEL,
-        models: options.models ?? deepseekModels,
-        ...(apiKey ? { apiKey } : {}),
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    });
-}
-
-/**
- * 实际的 DeepSeek Provider 实例。
- * apiKey 在模块加载时从 DEEPSEEK_API_KEY 读取；未设置时调用才抛 auth 错误。
- */
-export const deepseekOpenAIProvider: LLMProvider = createDeepSeekProvider();
-
-/** 便捷客户端：DeepSeek Provider + 统一错误 / 重试 / 日志。 */
-export function createDeepSeekClient(
-    options: DeepSeekProviderOptions & { logger?: AgentLogger; maxRetries?: number } = {},
-): LLMClient {
-    return createLLMClient({
-        provider: createDeepSeekProvider(options),
-        ...(options.logger ? { logger: options.logger } : {}),
-        ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
-    });
 }

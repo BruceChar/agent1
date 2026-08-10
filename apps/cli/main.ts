@@ -25,6 +25,7 @@ import {
 import type {
     AgentDependencies,
     AgentParadigm,
+    AgentRunResult,
     AgentSpec,
     LLMClient,
 } from "@agent-one/core";
@@ -39,6 +40,7 @@ program
 
 program.parse();
 const options = program.opts();
+const promptArg = program.args[0];
 const paradigm: AgentParadigm =
     options.paradigm === "prethink-plan-execute" ? prethinkPlanExecuteParadigm : defaultParadigm;
 
@@ -65,10 +67,10 @@ let messageCursor = 0;
 
 process.on("SIGINT", () => {
     if (running) {
-        stdout.write("\n(中断当前回合)\n");
+        stdout.write("\n(Interrupted)\n");
         currentAbort?.abort();
     } else {
-        stdout.write("\n(退出)\n");
+        stdout.write("\n(Exiting)\n");
         process.exit(0);
     }
 });
@@ -97,7 +99,7 @@ function renderNewMessages(): void {
                 console.log(`→ ${part.call.name}(${JSON.stringify(part.call.arguments)})`);
             } else if (part.type === "tool-result") {
                 const out = typeof part.result.output === "string" ? part.result.output : JSON.stringify(part.result.output);
-                console.log(`→ 结果: ${out}${part.result.isError ? " [error]" : ""}`);
+                console.log(`→ Result: ${out}${part.result.isError ? " [error]" : ""}`);
             }
         }
     }
@@ -108,8 +110,7 @@ async function runTurn(prompt: string, onDelta?: (text: string) => void): Promis
     const controller = new AbortController();
     currentAbort = controller;
     running = true;
-    let stopReason: string | undefined;
-    let aborted = false;
+    let result: AgentRunResult | undefined;
     try {
         const deps: AgentDependencies = {
             ...baseDeps,
@@ -117,9 +118,7 @@ async function runTurn(prompt: string, onDelta?: (text: string) => void): Promis
             signal: controller.signal,
         };
         const agent = await createAgent(spec, deps, { input: { text: prompt }, paradigm });
-        await agent.run();
-        stopReason = agent.engine.state.stopReason ?? agent.engine.state.phase;
-        aborted = controller.signal.aborted;
+        result = await agent.run();
         await agent.dispose();
     } finally {
         running = false;
@@ -127,19 +126,26 @@ async function runTurn(prompt: string, onDelta?: (text: string) => void): Promis
     }
 
     renderNewMessages();
-    console.log(aborted ? "\n(已中断)" : `\n[${stopReason}]`);
+    console.log(
+        result?.stopReason === "aborted"
+            ? "\n(Interrupted)"
+            : result?.error
+              ? `\n[error] ${result.error.message}`
+              : `\n[${result?.stopReason ?? "complete"}]`,
+    );
 }
 
-async function oneShot(prompt: string): Promise<void> {
-    console.log(`Engine mode: ${paradigm.name} | Provider: ${client.provider.name}`);
-    console.log(`User Question: ${prompt}`);
-    await runTurn(prompt, streamPrinter());
-    console.log("");
-}
+(async () => {
+    // 一次性问答模式：main.ts "<prompt>" 执行一个回合后退出
+    if (promptArg) {
+        await runTurn(promptArg, streamPrinter());
+        return;
+    }
 
-async function interactive(): Promise<void> {
+    // TODO: read user config for interface prompt and session bias.
     const rl = readline.createInterface({ input: stdin, output: stdout, prompt: "user> " });
-    console.log(`交互模式（范式: ${paradigm.name}）：直接输入问题；/exit 退出；Ctrl+C 中断当前回合`);
+    console.log(`Engine mode: ${paradigm.name} | Provider: ${client.provider.name}`);
+    console.log("input /exit or Ctrl+D to exit, Ctrl+C to interrupt current turn");
     rl.prompt();
     for await (const line of rl) {
         const text = line.trim();
@@ -154,12 +160,7 @@ async function interactive(): Promise<void> {
         rl.prompt();
     }
     rl.close();
-    console.log("再见");
-}
-
-const prompt = program.args[0];
-if (prompt) {
-    await oneShot(prompt);
-} else {
-    await interactive();
-}
+})().catch((err) => {
+    console.error("Fatal error:", err);
+    process.exit(1);
+});

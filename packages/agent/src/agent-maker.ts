@@ -4,7 +4,7 @@
  * 用法：
  *   const agent = await createAgent(spec, deps);                    // 默认 ReAct
  *   const agent = await createAgent(spec, deps, { paradigm: prethinkPlanExecuteParadigm });
- *   const result = await agent.run();                               // 无参数启动
+ *   const result = await agent.run();                               // 无参数启动，返回 AgentRunResult
  *
  * 能力：
  *   - clone()：干净上下文 + 共享 provider / tools / memory，独立执行
@@ -22,12 +22,15 @@ import type {
     AgentMemory,
     AgentMessage,
     AgentParadigm,
+    AgentRunResult,
+    AgentStep,
     AgentSpec,
     LLMClient,
+    LLMUsage,
 } from "@agent-one/core";
 import { createContext } from "./context-manager.ts";
 import { defaultParadigm } from "./engines/index.ts";
-import { randomId } from "./engines/shared.ts";
+import { lastAssistantText, randomId } from "./engines/shared.ts";
 
 export interface AgentCreateOptions {
     /** 创建时注入的输入（写入上下文；run() 无参数直接执行）。 */
@@ -66,7 +69,7 @@ class AgentImpl implements Agent {
     readonly memory: AgentMemory;
     engine: AgentEngine;
     private readonly deps: AgentDependencies;
-    private readonly paradigm: AgentParadigm;
+    private paradigm: AgentParadigm;
 
     constructor(
         spec: AgentSpec,
@@ -83,13 +86,53 @@ class AgentImpl implements Agent {
         this.engine = paradigm.create(spec, deps);
     }
 
-    async run(): Promise<void> {
+    async run(): Promise<AgentRunResult> {
+        const steps: AgentStep[] = [];
+        let usage: LLMUsage | undefined;
+        let aborted = false;
+
         while (!this.engine.done) {
-            await this.engine.next();
+            const step = await this.engine.next();
+            steps.push(step);
+            this.deps.onStep?.(step);
+            if (step.output.usage) {
+                usage = mergeUsage(usage, step.output.usage);
+            }
             if (this.deps.signal?.aborted) {
+                aborted = true;
                 break;
             }
         }
+
+        // 最终答案：取最后一步 done.finalAnswer，缺省回退到上下文里最后的 assistant 文本
+        let finalAnswer: string | undefined;
+        let error: Error | undefined;
+        for (const step of steps) {
+            if (step.output.done?.finalAnswer) {
+                finalAnswer = step.output.done.finalAnswer;
+            }
+            const stepError = step.output.metadata?.error;
+            if (stepError instanceof Error) {
+                error = stepError;
+            }
+        }
+        if (finalAnswer === undefined) {
+            // 只回退到本轮步骤产出的 assistant 文本，避免把上一回合的答案当成本轮结果
+            const runMessages = steps.flatMap((step) => step.output.messages ?? []);
+            finalAnswer = lastAssistantText({ messages: runMessages });
+        }
+
+        const state = this.engine.state;
+        const stopReason = state.stopReason ?? (aborted ? "aborted" : "complete");
+        const result: AgentRunResult = {
+            messages: [...this.context.messages],
+            steps,
+            stopReason,
+        };
+        if (finalAnswer !== undefined) result.finalAnswer = finalAnswer;
+        if (usage) result.usage = usage;
+        if (error) result.error = error;
+        return result;
     }
 
     clone(): Agent {
@@ -112,11 +155,28 @@ class AgentImpl implements Agent {
         this.provider = provider;
     }
 
-    updateEngine(engine: AgentEngine): void {
-        this.engine = engine;
+    updateEngine(paradigm: AgentParadigm): void {
+        // 新范式从当前状态继续（不认识的阶段由引擎自行回退到初始状态）
+        this.paradigm = paradigm;
+        this.engine = paradigm.create(this.spec, this.deps, { initialState: this.engine.state });
     }
 
     async dispose(): Promise<void> {
         // 当前实现无外部资源；provider / engine 连接由各自实现负责。
     }
+}
+
+/** 把多步用量累加为整轮会话用量（prompt / completion / total 分别求和）。 */
+function mergeUsage(acc: LLMUsage | undefined, next: LLMUsage): LLMUsage {
+    const out: LLMUsage = {};
+    if (acc?.promptTokens != null || next.promptTokens != null) {
+        out.promptTokens = (acc?.promptTokens ?? 0) + (next.promptTokens ?? 0);
+    }
+    if (acc?.completionTokens != null || next.completionTokens != null) {
+        out.completionTokens = (acc?.completionTokens ?? 0) + (next.completionTokens ?? 0);
+    }
+    if (acc?.totalTokens != null || next.totalTokens != null) {
+        out.totalTokens = (acc?.totalTokens ?? 0) + (next.totalTokens ?? 0);
+    }
+    return out;
 }

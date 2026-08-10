@@ -48,6 +48,9 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<ReactLive> {
                 messages: [assistant],
                 metadata: { reasoning: response.reasoning },
             };
+            if (response.usage) {
+                output.usage = response.usage;
+            }
             if (response.toolCalls?.length) {
                 output.toolCalls = response.toolCalls;
             } else {

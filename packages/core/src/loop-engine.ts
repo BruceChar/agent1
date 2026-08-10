@@ -39,6 +39,8 @@ export interface AgentDependencies {
     signal?: AbortSignal;
     /** 推理文本增量回调：流式输出观察者（CLI / UI 可逐字渲染）。 */
     onDelta?: (text: string) => void;
+    /** 每步执行完成后的回调（步骤事件：状态流转 + 本步产物）。 */
+    onStep?: (step: AgentStep) => void;
 }
 
 /**
@@ -60,7 +62,7 @@ export interface AgentEngine<S extends AgentState = AgentState> {
     reset(): Promise<void>;
 
     /**
-     * 注意：没有 setModel —— 模型切换由最外层 Agent.run 控制（Agent.setModel），
+     * 注意：没有 setModel —— 模型切换由最外层 Agent 控制（Agent.updateProvider），
      * 引擎只管状态 loop。
      */
 }

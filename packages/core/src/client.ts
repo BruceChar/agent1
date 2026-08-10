@@ -166,7 +166,7 @@ export function createLLMClient(options: LLMClientOptions): LLMClient {
             try {
                 for (;;) {
                     try {
-                        const response = await provider.complete({ ...request, signal: timed.signal });
+                        const response = await provider.ask({ ...request, signal: timed.signal });
                         logger?.log("debug", "llm.complete", {
                             model: request.model ?? provider.defaultModel,
                             finishReason: response.finishReason,
@@ -206,7 +206,7 @@ export function createLLMClient(options: LLMClientOptions): LLMClient {
         async *completeStream(request) {
             const timed = withTimeout(request.signal, timeoutMs);
             try {
-                for await (const chunk of provider.completeStream({ ...request, signal: timed.signal })) {
+                for await (const chunk of provider.askStream({ ...request, signal: timed.signal })) {
                     yield chunk;
                 }
             } catch (error) {

@@ -20,8 +20,17 @@ export const defaultCodec: MessageCodec = {
                 .filter((part): part is Extract<MessagePart, { type: "tool-result" }> => part.type === "tool-result")
                 .map((part) => part.result);
 
-            if (message.role === "assistant" && calls.length > 0) {
-                out.push({ role: "assistant", content: text, toolCalls: calls });
+            if (message.role === "assistant") {
+                const provider: ProviderMessage = { role: "assistant", content: text };
+                if (calls.length > 0) {
+                    provider.toolCalls = calls;
+                }
+                // 思维链随 assistant 消息原样回传（DeepSeek v4 带 tools 时必须，否则 400）
+                const reasoning = message.metadata?.reasoning;
+                if (typeof reasoning === "string" && reasoning.length > 0) {
+                    provider.reasoning = reasoning;
+                }
+                out.push(provider);
             } else if (message.role === "tool" && results.length > 0) {
                 for (const result of results) {
                     out.push({
@@ -49,12 +58,16 @@ export const defaultCodec: MessageCodec = {
             if (message.toolCallId) {
                 parts.push({ type: "tool-result", result: { callId: message.toolCallId, output: message.content } });
             }
-            return {
+            const agent: AgentMessage = {
                 id: `provider-${index}-${Date.now()}`,
                 role: message.role,
                 content: parts,
                 createdAt: Date.now(),
             };
+            if (message.reasoning) {
+                agent.metadata = { reasoning: message.reasoning };
+            }
+            return agent;
         });
     },
 };

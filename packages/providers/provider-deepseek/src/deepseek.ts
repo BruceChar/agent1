@@ -1,6 +1,6 @@
 /**
  * 兼容转发：DeepSeek Provider 的实现已迁移到 @agent-one/agent
- * （packages/agent/src/deepseek-openai-provider.ts）。
+ * （packages/agent/src/providers/deepseek.ts + openai-adapter.ts）。
  * 本文件保留以便旧引用平滑过渡，后续可直接删除本包。
  */
 

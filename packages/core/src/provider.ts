@@ -5,7 +5,7 @@
  *   - 短期：用 OpenAI SDK 封装 OpenAICompatibleProvider（DeepSeek / Kimi / 智谱…）
  *   - 长期：出现不兼容厂商时新增 Adapter，框架核心零改动
  *
- * 统一一次性补全（complete）与流式补全（completeStream），预留工具调用能力。
+ * 统一一次性补全（ask）与流式补全（askStream），预留工具调用能力。
  */
 
 import type { ToolCall, ToolSchema } from "./tool.ts";
@@ -20,6 +20,8 @@ export interface ProviderMessage {
     toolCalls?: ToolCall[];
     /** tool 角色回填时指向的调用 id。 */
     toolCallId?: string;
+    /** assistant 思维链（DeepSeek v4 要求：带 tools 的轮次后续请求必须原样回传）。 */
+    reasoning?: string;
     metadata?: Record<string, unknown>;
 }
 
@@ -59,6 +61,8 @@ export interface LLMResponse {
 /** 流式块。 */
 export interface LLMStreamChunk {
     contentDelta: string;
+    /** 思维链增量（如 DeepSeek 的 reasoning_content）。 */
+    reasoningDelta?: string;
     toolCallDelta?: Partial<ToolCall>;
     finishReason?: LLMFinishReason;
     usage?: LLMUsage;
@@ -81,6 +85,7 @@ export interface ProviderModel {
 /**
  * 统一 LLM 接入接口：框架核心只依赖它。
  * 实现：OpenAICompatibleProvider（openai SDK）或任意厂商自定义 Adapter。
+ * 对外方法：ask（一次性补全）/ askStream（流式补全）。
  */
 export interface LLMProvider {
     readonly id: string;
@@ -89,9 +94,9 @@ export interface LLMProvider {
     readonly defaultModel?: string;
     readonly models: ProviderModel[];
     /** 一次性补全。 */
-    complete(request: LLMRequest): Promise<LLMResponse>;
+    ask(request: LLMRequest): Promise<LLMResponse>;
     /** 流式补全，返回 AsyncIterable（Node / 浏览器均可 for await）。 */
-    completeStream(request: LLMRequest): AsyncIterable<LLMStreamChunk>;
+    askStream(request: LLMRequest): AsyncIterable<LLMStreamChunk>;
     /** 动态模型列表查询（可选）。 */
     listModels?(): Promise<string[]>;
 }

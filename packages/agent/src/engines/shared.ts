@@ -36,6 +36,14 @@ export function randomId(): string {
     return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** 把任意异常归一为 Error（保留 ProviderError 等具体类型，不再退化成字符串）。 */
+export function toEngineError(error: unknown): Error {
+    if (error instanceof Error) {
+        return error;
+    }
+    return new Error(String(error));
+}
+
 export function systemMessage(text: string): AgentMessage {
     return { id: randomId(), role: "system", content: [{ type: "text", text }], createdAt: Date.now() };
 }
@@ -48,7 +56,12 @@ export function assistantMessage(response: LLMResponse): AgentMessage {
     for (const call of response.toolCalls ?? []) {
         parts.push({ type: "tool-call", call });
     }
-    return { id: randomId(), role: "assistant", content: parts, createdAt: Date.now() };
+    const message: AgentMessage = { id: randomId(), role: "assistant", content: parts, createdAt: Date.now() };
+    // 思维链存入 metadata，后续轮次（尤其带 tools）经 codec 原样回传
+    if (response.reasoning) {
+        message.metadata = { reasoning: response.reasoning };
+    }
+    return message;
 }
 
 export function toolMessage(results: ToolResult[]): AgentMessage {
@@ -75,12 +88,12 @@ export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promi
     return [...system, ...memoryMessages, ...history];
 }
 
-/** 调用 LLMClient，统一处理异常。 */
+/** 调用 LLMClient，统一处理异常（错误原样返回，引擎可依据类型决策）。 */
 export async function tryAsk(
     deps: AgentDependencies,
     messages: AgentMessage[],
     tools: ToolSchema[],
-): Promise<{ response?: LLMResponse; error?: string }> {
+): Promise<{ response?: LLMResponse; error?: Error }> {
     const codec = deps.codec ?? defaultCodec;
     const request: LLMRequest = { messages: codec.toProvider(messages), tools };
     if (deps.signal) {
@@ -93,7 +106,7 @@ export async function tryAsk(
         const response = await deps.provider.complete(request);
         return { response };
     } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error) };
+        return { error: toEngineError(error) };
     }
 }
 
@@ -102,8 +115,9 @@ async function tryAskStream(
     deps: AgentDependencies,
     request: LLMRequest,
     onDelta: (text: string) => void,
-): Promise<{ response?: LLMResponse; error?: string }> {
+): Promise<{ response?: LLMResponse; error?: Error }> {
     let content = "";
+    let reasoning = "";
     let usage: LLMUsage | undefined;
     let finishReason: LLMFinishReason | undefined;
     const calls = new Map<string, ToolCall>();
@@ -112,6 +126,9 @@ async function tryAskStream(
         if (chunk.contentDelta) {
             content += chunk.contentDelta;
             onDelta(chunk.contentDelta);
+        }
+        if (chunk.reasoningDelta) {
+            reasoning += chunk.reasoningDelta;
         }
         if (chunk.toolCallDelta) {
             const delta = chunk.toolCallDelta;
@@ -139,6 +156,9 @@ async function tryAskStream(
     };
     if (calls.size > 0) {
         response.toolCalls = [...calls.values()];
+    }
+    if (reasoning) {
+        response.reasoning = reasoning;
     }
     if (usage) {
         response.usage = usage;

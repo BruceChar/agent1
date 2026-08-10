@@ -28,7 +28,7 @@ import type { LLMClient } from "./client.ts";
 import type { AgentContext, ContextOptions } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
 import type { AgentStep, AgentStopReason } from "./state.ts";
-import type { AgentEngine } from "./loop-engine.ts";
+import type { AgentEngine, AgentParadigm } from "./loop-engine.ts";
 
 /** Agent 声明式定义：只含与 Provider 无关的配置。 */
 export interface AgentSpec {
@@ -51,12 +51,19 @@ export interface AgentInput {
     sessionId?: string;
 }
 
+/** run() 的执行结果：结果、轨迹、用量与终止原因。 */
 export interface AgentRunResult {
+    /** 最终答案；未产出（error / max_steps）时缺省。 */
     finalAnswer?: string;
+    /** 执行结束后的会话消息快照。 */
     messages: AgentMessage[];
+    /** 逐步执行记录（步骤事件日志）。 */
     steps: AgentStep[];
+    /** 本轮累计 LLM token 用量。 */
     usage?: LLMUsage;
     stopReason: AgentStopReason;
+    /** stopReason 为 "error" 时的原始错误（保留 ProviderError 等具体类型）。 */
+    error?: Error;
 }
 
 /**
@@ -73,8 +80,8 @@ export interface Agent {
     /** 当前范式引擎（updateEngine 后更新）。 */
     readonly engine: AgentEngine;
 
-    /** 启动执行：无参数，循环 engine.next() 直到 done。 */
-    run(): void;
+    /** 启动执行：无参数，循环 engine.next() 直到 done，返回执行结果。 */
+    run(): Promise<AgentRunResult>;
 
     /** 克隆：干净上下文，共享 provider / tools / memory 等能力，可独立执行。 */
     clone(): Agent;
@@ -85,8 +92,8 @@ export interface Agent {
     /** 执行中更换底层 LLM 客户端（model / maxTokens 等跟随 Provider）。 */
     updateProvider(provider: LLMClient): void;
 
-    /** 执行中更换范式引擎（当前 state 移交新引擎）。 */
-    updateEngine(engine: AgentEngine): void;
+    /** 执行中更换范式：新引擎从当前状态继续（不认识的阶段则重新初始化）。 */
+    updateEngine(paradigm: AgentParadigm): void;
 
     dispose(): Promise<void>;
 }

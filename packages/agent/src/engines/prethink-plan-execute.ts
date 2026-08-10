@@ -54,7 +54,11 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
             }
             const assistant = assistantMessage(response);
             deps.context.append(assistant);
-            return { messages: [assistant], metadata: { reasoning: response.reasoning } };
+            const output: AgentOutput = { messages: [assistant], metadata: { reasoning: response.reasoning } };
+            if (response.usage) {
+                output.usage = response.usage;
+            }
+            return output;
         },
 
         async plan(_state, deps) {
@@ -76,10 +80,14 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
                 .map((line) => line.trim().replace(/^\s*[\d一二三四五六七八九十]+[.、)]\s*/, ""))
                 .filter((line) => line.length > 0)
                 .slice(0, 8);
-            return {
+            const output: AgentOutput = {
                 messages: [assistant],
                 metadata: { plan: plan.length > 0 ? plan : ["完成当前任务"] },
             };
+            if (response.usage) {
+                output.usage = response.usage;
+            }
+            return output;
         },
 
         async act(state, deps) {
@@ -102,6 +110,9 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
             const assistant = assistantMessage(response);
             deps.context.append(assistant);
             const output: AgentOutput = { messages: [assistant] };
+            if (response.usage) {
+                output.usage = response.usage;
+            }
             const results = response.toolCalls?.length ? await executeToolCalls(response.toolCalls, deps) : [];
             if (results.length > 0) {
                 const message = toolMessage(results);
