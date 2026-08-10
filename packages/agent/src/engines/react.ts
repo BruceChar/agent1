@@ -1,8 +1,11 @@
 /**
  * ReAct 范式：think → act → observe → think … → done
- *   think：窗口 + 记忆 → provider 推理，产出 assistant 消息与工具调用
- *   act：执行 pendingToolCalls（经 ToolRegistry）
- *   observe：工具结果写入长期记忆，检查步数上限后回到 think 或终止
+ *   think：view（窗口 + 记忆）→ ask（provider 推理），产出 assistant 消息与工具调用声明
+ *   act：execute（审批钩子生效），产出工具结果消息
+ *   observe：工具结果折叠为记忆记录
+ *
+ * 副作用纪律：消息 / 记忆经 AgentOutput 声明，由 TypeStateEngine 统一提交；
+ * 终止（done / error / max_steps）由 output.done 或运行时预算决定。
  */
 
 import type {
@@ -18,13 +21,10 @@ import type {
 import {
     TypeStateEngine,
     assistantMessage,
-    buildView,
-    executeToolCalls,
     nextLive,
     terminalFor,
     toMemoryRecords,
     toolMessage,
-    tryAsk,
 } from "./shared.ts";
 
 type ReactLive = AgentState<"think"> | AgentState<"act"> | AgentState<"observe">;
@@ -36,14 +36,10 @@ function initialReactState(spec: AgentSpec): ReactState {
 
 function createHandlers(spec: AgentSpec): AgentPhaseHandlers<ReactLive> {
     return {
-        async think(_state, deps) {
-            const messages = await buildView(deps, spec);
-            const { response, error } = await tryAsk(deps, messages, deps.tools.toSchemas(spec.tools));
-            if (!response) {
-                return { done: { reason: "error" }, metadata: { error } };
-            }
+        async think(_state, effects) {
+            const { messages, tools } = await effects.view();
+            const response = await effects.ask({ messages, tools });
             const assistant = assistantMessage(response);
-            deps.context.append(assistant);
             const output: AgentOutput = {
                 messages: [assistant],
                 metadata: { reasoning: response.reasoning },
@@ -61,19 +57,16 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<ReactLive> {
             return output;
         },
 
-        async act(state, deps) {
-            const results = await executeToolCalls(state.data.pendingToolCalls ?? [], deps);
+        async act(state, effects) {
+            const results = await effects.execute(state.data.pendingToolCalls ?? []);
             const message = toolMessage(results);
-            deps.context.append(message);
             return { messages: [message], metadata: { toolResults: results } };
         },
 
-        async observe(state, deps) {
+        async observe(state) {
             const results = state.data.lastToolResults ?? [];
             if (results.length === 0) return {};
-            const records = toMemoryRecords(results);
-            await deps.memory.store(records);
-            return { memory: records };
+            return { memory: toMemoryRecords(results) };
         },
     };
 }
@@ -91,15 +84,13 @@ function createTransitions(): AgentStateTransition<ReactLive, ReactState> {
             });
         },
         observe(current) {
-            if (current.stepCount + 1 >= current.maxSteps) {
-                return terminalFor({ done: { reason: "max_steps" } }, current);
-            }
+            // 步数 / token / 时间预算由运行时统一执行，范式不再自行判断
             return nextLive("think", current, current.data);
         },
     };
 }
 
-class ReactEngine extends TypeStateEngine<ReactLive, ReactState> {
+class ReactEngineImpl extends TypeStateEngine<ReactLive, ReactState> {
     constructor(spec: AgentSpec, deps: AgentDependencies, initialState?: AgentState) {
         super(
             spec,
@@ -117,6 +108,6 @@ class ReactEngine extends TypeStateEngine<ReactLive, ReactState> {
 export const reactParadigm: AgentParadigm = {
     name: "react",
     create(spec, deps, options) {
-        return new ReactEngine(spec, deps, options?.initialState);
+        return new ReactEngineImpl(spec, deps, options?.initialState);
     },
 };

@@ -19,7 +19,7 @@
  *   - 每轮输入经 agent.submit() 提交：引擎重置到初始状态，上下文 / 记忆 / 工具保留；
  *   - 切换 Provider / 引擎经 agent.updateProvider() / agent.updateEngine()，不重建 Agent。
  *
- * 流式输出：assistant 文本逐字打印（引擎经 onDelta 回调）。
+ * 流式输出：assistant 文本逐字打印（订阅 AgentEvent 事件流）。
  */
 
 import { program } from "commander";
@@ -43,8 +43,8 @@ import { createProviderProxy } from "@agent-one/core";
 import type {
     Agent,
     AgentDependencies,
+    AgentObserver,
     AgentParadigm,
-    AgentRunResult,
     AgentSpec,
     LLMProvider,
 } from "@agent-one/core";
@@ -55,7 +55,6 @@ program
     .version("1.0.0")
     .argument("[prompt]", "要执行的任务（缺省进入交互模式）")
     .option("-p, --paradigm <name>", "范式：react | prethink-plan-execute", "react")
-    .option("-s, --steps <n>", "最大执行步数", "10");
 
 program.parse();
 const options = program.opts();
@@ -67,7 +66,6 @@ const spec: AgentSpec = {
     name: "cli",
     systemPrompt: "你是一个终端助手。优先用 bash 工具完成用户任务，最后用中文简洁回答。",
     tools: ["bash"],
-    maxSteps: Number(options.steps),
 };
 
 /* ------------------------- Provider / 引擎注册表 ------------------------- */
@@ -116,11 +114,61 @@ const engineOptions: EngineOption[] = [
     },
 ];
 
-/** Agent 长期持有的依赖；provider / signal / onDelta / onStep 按需注入。 */
-const baseDeps: Omit<AgentDependencies, "provider" | "signal" | "onDelta" | "onStep"> = {
+/* ------------------------- 事件渲染 ------------------------- */
+
+/** assistant 文本流式打印机：每回合开始 reset，首个片段前加前缀。 */
+const printer = {
+    started: false,
+    reset(): void {
+        this.started = false;
+    },
+    print(text: string): void {
+        if (!this.started) {
+            stdout.write("\nassistant> ");
+            this.started = true;
+        }
+        stdout.write(text);
+    },
+};
+
+/** 事件观察者：流式文本 / 工具轨迹 / 整轮结果实时渲染，不再事后翻查上下文。 */
+const cliObserver: AgentObserver = {
+    onEvent(event) {
+        switch (event.type) {
+            case "stream":
+                printer.print(event.text);
+                break;
+            case "tool-call":
+                console.log(`→ ${event.call.name}(${JSON.stringify(event.call.arguments)})`);
+                break;
+            case "tool-result": {
+                const out = typeof event.result.output === "string" ? event.result.output : JSON.stringify(event.result.output);
+                console.log(`→ Result: ${out}${event.result.isError ? " [error]" : ""}`);
+                break;
+            }
+            case "finished": {
+                const result = event.result;
+                console.log(
+                    result.stopReason === "aborted"
+                        ? "\n(Interrupted)"
+                        : result.error
+                          ? `\n[error] ${result.error.message}`
+                          : `\n[${result.stopReason}]`,
+                );
+                break;
+            }
+            default:
+                break;
+        }
+    },
+};
+
+/** Agent 长期持有的依赖；provider / signal 按需注入。 */
+const baseDeps: Omit<AgentDependencies, "signal" | "provider"> = {
     context: createContext(),
     memory: createMemory(),
     tools: createToolRegistry([bashTool]),
+    observers: [cliObserver],
 };
 
 /* ------------------------- 模块状态 ------------------------- */
@@ -129,7 +177,6 @@ let agent: Agent;
 let currentProvider: LLMProvider;
 let running = false;
 let currentAbort: AbortController | undefined;
-let messageCursor = 0;
 let closed = false;
 
 // 非 TTY 行模式（readline）
@@ -329,67 +376,18 @@ function switchParadigm(name: string): void {
     console.log(`→ Engine 已切换：${paradigm.name}`);
 }
 
-/* ------------------------- 回合执行 ------------------------- */
-
-/** 逐字打印 assistant 文本；首个片段前加前缀。 */
-function streamPrinter(): (text: string) => void {
-    let started = false;
-    return (text) => {
-        if (!started) {
-            stdout.write("\nassistant> ");
-            started = true;
-        }
-        stdout.write(text);
-    };
-}
-
-/** 渲染本回合新增的工具调用与结果（文本已流式输出，跳过）。 */
-function renderNewMessages(): void {
-    const all = baseDeps.context.messages;
-    const fresh = all.slice(messageCursor);
-    messageCursor = all.length;
-    for (const message of fresh) {
-        for (const part of message.content) {
-            if (part.type === "text" || part.type === "image" || part.type === "audio" || part.type === "video" || part.type === "file") {
-                continue;
-            }
-            if (part.type === "tool-call") {
-                console.log(`→ ${part.call.name}(${JSON.stringify(part.call.arguments)})`);
-            } else if (part.type === "tool-result") {
-                const out = typeof part.result.output === "string" ? part.result.output : JSON.stringify(part.result.output);
-                console.log(`→ Result: ${out}${part.result.isError ? " [error]" : ""}`);
-            }
-        }
-    }
-}
-
-/** 执行一个回合：agent.submit() → 输出工具轨迹与终止信息。Agent 实例本身跨回合复用。 */
-async function runTurn(prompt: string, onDelta?: (text: string) => void): Promise<void> {
+/** 执行一个回合：agent.submit()；渲染由事件观察者完成。Agent 实例跨回合复用。 */
+async function runTurn(prompt: string): Promise<void> {
+    printer.reset();
     const controller = new AbortController();
     currentAbort = controller;
     running = true;
-    let result: AgentRunResult | undefined;
     try {
-        result = await agent.submit(
-            { text: prompt },
-            {
-                signal: controller.signal,
-                ...(onDelta ? { onDelta } : {}),
-            },
-        );
+        await agent.submit({ text: prompt }, { signal: controller.signal });
     } finally {
         running = false;
         currentAbort = undefined;
     }
-
-    renderNewMessages();
-    console.log(
-        result?.stopReason === "aborted"
-            ? "\n(Interrupted)"
-            : result?.error
-              ? `\n[error] ${result.error.message}`
-              : `\n[${result?.stopReason ?? "complete"}]`,
-    );
 }
 
 /** 处理一行用户输入（命令或任务）。 */
@@ -422,7 +420,7 @@ async function handleLine(text: string): Promise<void> {
         }
         return;
     }
-    await runTurn(text, streamPrinter());
+    await runTurn(text);
 }
 
 /* ------------------------- 输入循环（TTY keypress / 非 TTY 行） ------------------------- */
@@ -505,7 +503,7 @@ async function cleanupAndExit(): Promise<void> {
 
     // 一次性问答模式：main.ts "<prompt>" 执行一个回合后退出
     if (promptArg) {
-        await runTurn(promptArg, streamPrinter());
+        await runTurn(promptArg);
         await agent.dispose();
         return;
     }

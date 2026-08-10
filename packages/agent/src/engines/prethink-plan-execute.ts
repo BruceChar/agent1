@@ -3,8 +3,10 @@
  *   prethink → plan → (act → observe)* → done
  *   prethink：先做一次快速分析，理解任务
  *   plan：生成执行计划（state.data.plan），逐条推进
- *   act：执行当前计划步（provider 决定动作，工具经 ToolRegistry 执行）
+ *   act：执行当前计划步（ask 决定动作 → execute 经工具注册表执行）
  *   observe：工具结果写入记忆，推进计划下标或终止
+ *
+ * 副作用纪律：消息 / 记忆经 AgentOutput 声明，由 TypeStateEngine 统一提交。
  */
 
 import type {
@@ -20,15 +22,12 @@ import type {
 import {
     TypeStateEngine,
     assistantMessage,
-    buildView,
-    executeToolCalls,
     lastAssistantText,
     nextLive,
     randomId,
     terminalFor,
     toMemoryRecords,
     toolMessage,
-    tryAsk,
 } from "./shared.ts";
 
 const PLAN_PROMPT = "请把当前任务拆解为不超过 8 步的执行计划，每行一步，只输出计划本身。";
@@ -41,19 +40,15 @@ type PpeLive =
 type PpeState = PpeLive | AgentState<"done"> | AgentState<"error">;
 
 function initialPpeState(spec: AgentSpec): PpeState {
-    return { phase: "prethink", stepCount: 0, maxSteps: spec.maxSteps ?? 10, data: {} };
+    return { phase: "prethink", stepCount: 0, data: {} };
 }
 
 function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
     return {
-        async prethink(_state, deps) {
-            const messages = await buildView(deps, spec);
-            const { response, error } = await tryAsk(deps, messages, []);
-            if (!response) {
-                return { done: { reason: "error" }, metadata: { error } };
-            }
+        async prethink(_state, effects) {
+            const { messages } = await effects.view();
+            const response = await effects.ask({ messages, tools: [] });
             const assistant = assistantMessage(response);
-            deps.context.append(assistant);
             const output: AgentOutput = { messages: [assistant], metadata: { reasoning: response.reasoning } };
             if (response.usage) {
                 output.usage = response.usage;
@@ -61,20 +56,16 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
             return output;
         },
 
-        async plan(_state, deps) {
-            const messages = await buildView(deps, spec);
+        async plan(_state, effects) {
+            const { messages } = await effects.view();
             messages.push({
                 id: randomId(),
                 role: "user",
                 content: [{ type: "text", text: PLAN_PROMPT }],
                 createdAt: Date.now(),
             });
-            const { response, error } = await tryAsk(deps, messages, []);
-            if (!response) {
-                return { done: { reason: "error" }, metadata: { error } };
-            }
+            const response = await effects.ask({ messages, tools: [] });
             const assistant = assistantMessage(response);
-            deps.context.append(assistant);
             const plan = (response.content ?? "")
                 .split("\n")
                 .map((line) => line.trim().replace(/^\s*[\d一二三四五六七八九十]+[.、)]\s*/, ""))
@@ -90,11 +81,11 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
             return output;
         },
 
-        async act(state, deps) {
+        async act(state, effects) {
+            const { messages, tools } = await effects.view();
             const plan = state.data.plan ?? [];
             const index = state.data.planIndex ?? 0;
             const step = plan[index];
-            const messages = await buildView(deps, spec);
             if (step) {
                 messages.push({
                     id: randomId(),
@@ -103,32 +94,25 @@ function createHandlers(spec: AgentSpec): AgentPhaseHandlers<PpeLive> {
                     createdAt: Date.now(),
                 });
             }
-            const { response, error } = await tryAsk(deps, messages, deps.tools.toSchemas(spec.tools));
-            if (!response) {
-                return { done: { reason: "error" }, metadata: { error } };
-            }
+            const response = await effects.ask({ messages, tools });
             const assistant = assistantMessage(response);
-            deps.context.append(assistant);
             const output: AgentOutput = { messages: [assistant] };
             if (response.usage) {
                 output.usage = response.usage;
             }
-            const results = response.toolCalls?.length ? await executeToolCalls(response.toolCalls, deps) : [];
+            const results = response.toolCalls?.length ? await effects.execute(response.toolCalls) : [];
             if (results.length > 0) {
                 const message = toolMessage(results);
-                deps.context.append(message);
                 output.messages = [assistant, message];
                 output.metadata = { toolResults: results };
             }
             return output;
         },
 
-        async observe(state, deps) {
+        async observe(state) {
             const results = state.data.lastToolResults ?? [];
             if (results.length === 0) return {};
-            const records = toMemoryRecords(results);
-            await deps.memory.store(records);
-            return { memory: records };
+            return { memory: toMemoryRecords(results) };
         },
     };
 }
@@ -165,9 +149,7 @@ function createTransitions(): AgentStateTransition<PpeLive, PpeState> {
                     : { reason: "complete" as const };
                 return terminalFor({ done }, current);
             }
-            if (current.stepCount + 1 >= current.maxSteps) {
-                return terminalFor({ done: { reason: "max_steps" } }, current);
-            }
+            // 步数 / token / 时间预算由运行时统一执行，范式不再自行判断
             return nextLive("act", current, { ...current.data, planIndex: index + 1 });
         },
     };

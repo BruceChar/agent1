@@ -3,9 +3,14 @@
  *
  * 用法：
  *   const agent = await createAgent(spec, deps);                    // 默认 ReAct
- *   const agent = await createAgent(spec, deps, { paradigm: prethinkPlanExecuteParadigm });
  *   const result = await agent.run();                               // 无参数启动，返回 AgentRunResult
  *   const result = await agent.submit({ text: "..." });             // 多轮会话：每轮提交输入并执行
+ *
+ * 设计要点：
+ *   - Agent 拥有自己的上下文：createAgent 从调用方快照复制，之后不再修改调用者对象；
+ *   - 引擎只通过 EngineEffects 端口触达运行时（见 engines/shared.ts）；
+ *   - 预算（steps / tokens / time）由 run() 统一执行，范式不再自行判断；
+ *   - 可观测变化经 AgentEvent 发射给 deps.observers。
  *
  * 能力：
  *   - clone()：干净上下文 + 共享 provider / tools / memory，独立执行
@@ -19,6 +24,7 @@ import type {
     AgentContext,
     AgentDependencies,
     AgentEngine,
+    AgentEvent,
     AgentInput,
     AgentMemory,
     AgentMessage,
@@ -26,6 +32,7 @@ import type {
     AgentRunOptions,
     AgentRunResult,
     AgentStep,
+    AgentStopReason,
     AgentSpec,
     LLMProvider,
     LLMUsage,
@@ -36,23 +43,29 @@ import { defaultParadigm } from "./engines/index.ts";
 import { lastAssistantText, randomId } from "./engines/shared.ts";
 
 export interface AgentCreateOptions {
-    /** 创建时注入的输入（写入上下文；run() 无参数直接执行）。 */
+    /** 创建时注入的输入（写入 Agent 私有上下文；run() 无参数直接执行）。 */
     input?: AgentInput;
     /** 范式；缺省使用 defaultParadigm（ReAct）。 */
     paradigm?: AgentParadigm;
 }
 
-/** 创建 Agent：spec（声明式）+ deps（注入的运行时组件）+ 可选 input / paradigm。 */
+/**
+ * 创建 Agent：spec（声明式）+ deps（注入的运行时组件）+ 可选 input / paradigm。
+ * Agent 的上下文是调用方上下文的快照副本，此后不会修改调用者持有的对象。
+ */
 export async function createAgent(
     spec: AgentSpec,
     deps: AgentDependencies,
     options?: AgentCreateOptions,
 ): Promise<Agent> {
     const paradigm = options?.paradigm ?? defaultParadigm;
+    const context = createContext(deps.context.sessionId);
+    context.restore(deps.context.snapshot());
+    const agentDeps: AgentDependencies = { ...deps, context };
     if (options?.input) {
-        deps.context.append(toUserMessage(options.input));
+        context.append(toUserMessage(options.input));
     }
-    return new AgentImpl(spec, deps, paradigm);
+    return new AgentImpl(spec, agentDeps, paradigm);
 }
 
 function toUserMessage(input: AgentInput): AgentMessage {
@@ -96,22 +109,39 @@ class AgentImpl implements Agent {
     async run(): Promise<AgentRunResult> {
         const steps: AgentStep[] = [];
         let usage: LLMUsage | undefined;
-        let aborted = false;
+        let stopOverride: AgentStopReason | undefined;
+        const budget = this.spec.budget;
+        const maxSteps = this.spec.maxSteps ?? budget?.maxSteps;
+        const maxTokens = budget?.maxTokens;
+        const maxTimeMs = budget?.maxTimeMs;
+        const startedAt = Date.now();
 
         while (!this.engine.done) {
             const step = await this.engine.next();
             steps.push(step);
-            this.deps.onStep?.(step);
             if (step.output.usage) {
                 usage = mergeUsage(usage, step.output.usage);
             }
+            // 预算集中执行：范式不再自行判断
+            if (maxSteps !== undefined && steps.length >= maxSteps) {
+                stopOverride = "max_steps";
+                break;
+            }
+            if (maxTokens !== undefined && (usage?.totalTokens ?? 0) >= maxTokens) {
+                stopOverride = "budget";
+                break;
+            }
+            if (maxTimeMs !== undefined && Date.now() - startedAt >= maxTimeMs) {
+                stopOverride = "budget";
+                break;
+            }
             if (this.deps.signal?.aborted) {
-                aborted = true;
+                stopOverride = "aborted";
                 break;
             }
         }
 
-        // 最终答案：取最后一步 done.finalAnswer，缺省回退到上下文里最后的 assistant 文本
+        // 最终答案：取最后一步 done.finalAnswer，缺省回退到本轮步骤产出的 assistant 文本
         let finalAnswer: string | undefined;
         let error: Error | undefined;
         for (const step of steps) {
@@ -124,29 +154,33 @@ class AgentImpl implements Agent {
             }
         }
         if (finalAnswer === undefined) {
-            // 只回退到本轮步骤产出的 assistant 文本，避免把上一回合的答案当成本轮结果
             const runMessages = steps.flatMap((step) => step.output.messages ?? []);
             finalAnswer = lastAssistantText({ messages: runMessages });
         }
 
         const state = this.engine.state;
-        const stopReason = state.stopReason ?? (aborted ? "aborted" : "complete");
+        const stopReason = stopOverride ?? state.stopReason ?? "complete";
         const result: AgentRunResult = {
             messages: [...this.context.messages],
             steps,
             stopReason,
         };
         if (finalAnswer !== undefined) result.finalAnswer = finalAnswer;
-        if (usage) result.usage = usage;
+        if (usage) {
+            result.usage = usage;
+            this.emit({ type: "usage", usage });
+        }
         if (error) result.error = error;
+        this.emit({ type: "finished", result });
+        if (error) {
+            this.emit({ type: "error", error });
+        }
         return result;
     }
 
     async submit(input: AgentInput, options: AgentRunOptions = {}): Promise<AgentRunResult> {
-        // 每轮的信号与观察者覆盖注入（不传则沿用上一次）
+        // 每轮信号覆盖注入（不传则沿用上一次）
         if (options.signal !== undefined) this.deps.signal = options.signal;
-        if (options.onDelta !== undefined) this.deps.onDelta = options.onDelta;
-        if (options.onStep !== undefined) this.deps.onStep = options.onStep;
         // 新一轮任务：引擎回到初始状态（上下文 / 记忆 / 工具保留）
         await this.engine.reset();
         this.deps.context.append(toUserMessage(input));
@@ -182,6 +216,12 @@ class AgentImpl implements Agent {
 
     async dispose(): Promise<void> {
         // 当前实现无外部资源；provider / engine 连接由各自实现负责。
+    }
+
+    private emit(event: AgentEvent): void {
+        for (const observer of this.deps.observers ?? []) {
+            observer.onEvent(event);
+        }
     }
 }
 

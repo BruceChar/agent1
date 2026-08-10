@@ -1,10 +1,15 @@
 /**
  * 范式引擎的内部共享工具与 type-state 引擎骨架（agent 包内部使用）。
+ *
+ * 依赖倒置：引擎只通过 EngineEffects 端口（view / ask / execute）触达运行时；
+ * 写入（消息 / 记忆）由引擎在 AgentOutput 中声明，TypeStateEngine 统一提交；
+ * 所有可观测变化经 AgentEvent 发射给 observers。
  */
 
 import type {
     AgentDependencies,
     AgentEngine,
+    AgentEvent,
     AgentMessage,
     AgentOutput,
     AgentPhase,
@@ -15,6 +20,9 @@ import type {
     AgentStep,
     AgentStopReason,
     AgentTool,
+    AskRequest,
+    EngineEffects,
+    EngineView,
     LLMFinishReason,
     LLMRequest,
     LLMResponse,
@@ -71,8 +79,8 @@ export function toolMessage(results: ToolResult[]): AgentMessage {
     };
 }
 
-/** 组装模型可见的消息：系统提示 + 记忆召回 + 上下文窗口。 */
-export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promise<AgentMessage[]> {
+/** 组装引擎视角：模型可见消息（系统提示 + 记忆召回 + 上下文窗口）+ 白名单工具 schema。 */
+export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promise<EngineView> {
     const view = deps.policy ? await deps.policy.buildView(deps.context) : null;
     const history = view ? [...view.messages] : [...deps.context.messages];
     const system = spec.systemPrompt ? [systemMessage(spec.systemPrompt)] : [];
@@ -83,37 +91,71 @@ export async function buildView(deps: AgentDependencies, spec: AgentSpec): Promi
         content: [{ type: "text", text: record.content }],
         createdAt: record.createdAt,
     }));
-    return [...system, ...memoryMessages, ...history];
+    return {
+        messages: [...system, ...memoryMessages, ...history],
+        tools: deps.tools.toSchemas(spec.tools),
+    };
 }
 
-/** 调用 LLMProvider，统一处理异常（错误原样返回，引擎可依据类型决策）。 */
-export async function tryAsk(
+/** 构造引擎能力句柄：只暴露 view / ask / execute 三个端口。 */
+export function createEffects(
     deps: AgentDependencies,
-    messages: AgentMessage[],
-    tools: ToolSchema[],
-): Promise<{ response?: LLMResponse; error?: Error }> {
-    // 单一消息货币：AgentMessage 直接进入 Provider 请求，厂商格式由 Adapter 转换
-    const request: LLMRequest = { messages, tools };
-    if (deps.signal) {
-        request.signal = deps.signal;
-    }
-    try {
-        if (deps.onDelta) {
-            return await tryAskStream(deps, request, deps.onDelta);
-        }
-        const response = await deps.provider.ask(request);
-        return { response };
-    } catch (error) {
-        return { error: toEngineError(error) };
-    }
+    spec: AgentSpec,
+    emit: (event: AgentEvent) => void,
+): EngineEffects {
+    return {
+        view(): Promise<EngineView> {
+            return buildView(deps, spec);
+        },
+        ask(request: AskRequest): Promise<LLMResponse> {
+            return askModel(deps, request, emit);
+        },
+        execute(calls: ToolCall[]): Promise<ToolResult[]> {
+            return executeToolCalls(deps, calls, emit);
+        },
+    };
 }
 
-/** 流式分支：逐片回调 onDelta，同时聚合出完整 LLMResponse（含工具调用）。 */
-async function tryAskStream(
+/**
+ * 调用模型：有观察者时走流式（逐片发 stream / reasoning 事件），
+ * 无观察者时一次性补全。错误原样抛出，由 TypeStateEngine 统一兜底。
+ */
+async function askModel(
+    deps: AgentDependencies,
+    request: AskRequest,
+    emit: (event: AgentEvent) => void,
+): Promise<LLMResponse> {
+    const llmRequest: LLMRequest = {
+        messages: request.messages,
+        ...(request.tools?.length ? { tools: request.tools } : {}),
+        ...(request.model !== undefined ? { model: request.model } : {}),
+        ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.extra ?? {}),
+    };
+    if (deps.signal) {
+        llmRequest.signal = deps.signal;
+    }
+
+    if (deps.observers?.length) {
+        return aggregateStream(deps, llmRequest, emit);
+    }
+    const response = await deps.provider.ask(llmRequest);
+    if (response.content) {
+        emit({ type: "stream", text: response.content });
+    }
+    if (response.reasoning) {
+        emit({ type: "reasoning", text: response.reasoning });
+    }
+    return response;
+}
+
+/** 流式聚合：逐片发事件，同时组装完整 LLMResponse（含工具调用 / 思维链 / 用量）。 */
+async function aggregateStream(
     deps: AgentDependencies,
     request: LLMRequest,
-    onDelta: (text: string) => void,
-): Promise<{ response?: LLMResponse; error?: Error }> {
+    emit: (event: AgentEvent) => void,
+): Promise<LLMResponse> {
     let content = "";
     let reasoning = "";
     let usage: LLMUsage | undefined;
@@ -123,10 +165,11 @@ async function tryAskStream(
     for await (const chunk of deps.provider.askStream(request)) {
         if (chunk.contentDelta) {
             content += chunk.contentDelta;
-            onDelta(chunk.contentDelta);
+            emit({ type: "stream", text: chunk.contentDelta });
         }
         if (chunk.reasoningDelta) {
             reasoning += chunk.reasoningDelta;
+            emit({ type: "reasoning", text: chunk.reasoningDelta });
         }
         if (chunk.toolCallDelta) {
             const delta = chunk.toolCallDelta;
@@ -161,18 +204,49 @@ async function tryAskStream(
     if (usage) {
         response.usage = usage;
     }
-    return { response };
+    return response;
 }
 
-/** 顺序执行工具调用；单个工具失败不中断其余调用。 */
-export async function executeToolCalls(calls: ToolCall[], deps: AgentDependencies): Promise<ToolResult[]> {
+/** 顺序执行工具调用（审批钩子生效）；单个工具失败不中断其余调用。 */
+export async function executeToolCalls(
+    deps: AgentDependencies,
+    calls: ToolCall[],
+    emit: (event: AgentEvent) => void = () => {},
+): Promise<ToolResult[]> {
     const results: ToolResult[] = [];
     for (const call of calls) {
+        emit({ type: "tool-call", call });
         const tool = deps.tools.get(call.name);
         const startedAt = Date.now();
         if (!tool) {
-            results.push({ callId: call.id, output: `unknown tool: ${call.name}`, isError: true, durationMs: 0 });
+            const result: ToolResult = {
+                callId: call.id,
+                output: `unknown tool: ${call.name}`,
+                isError: true,
+                durationMs: 0,
+            };
+            results.push(result);
+            emit({ type: "tool-result", result });
             continue;
+        }
+        if (deps.approveTool) {
+            let approved = false;
+            try {
+                approved = await deps.approveTool(call);
+            } catch {
+                approved = false;
+            }
+            if (!approved) {
+                const result: ToolResult = {
+                    callId: call.id,
+                    output: `tool call rejected: ${call.name}`,
+                    isError: true,
+                    durationMs: Date.now() - startedAt,
+                };
+                results.push(result);
+                emit({ type: "tool-result", result });
+                continue;
+            }
         }
         try {
             const execCtx: Parameters<AgentTool["execute"]>[1] = { sessionId: deps.context.sessionId };
@@ -186,6 +260,7 @@ export async function executeToolCalls(calls: ToolCall[], deps: AgentDependencie
             };
             if (toolResult.isError !== undefined) result.isError = toolResult.isError;
             results.push(result);
+            emit({ type: "tool-result", result });
         } catch (error) {
             const result: ToolResult = {
                 callId: call.id,
@@ -194,6 +269,7 @@ export async function executeToolCalls(calls: ToolCall[], deps: AgentDependencie
             };
             result.isError = true;
             results.push(result);
+            emit({ type: "tool-result", result });
         }
     }
     return results;
@@ -252,6 +328,9 @@ export function terminalFor(output: AgentOutput, current: AgentState): AgentStat
 /**
  * type-state 引擎骨架：范式只需提供 handlers（状态 → 允许的操作）
  * 与 transitions（状态 → 下一个状态），即可得到一个满足 AgentEngine 的引擎。
+ *
+ * 副作用纪律：handler 只通过 effects 触达 IO；产出的消息 / 记忆由本类统一提交；
+ * handler 抛错统一转成 error 终止，不会泄漏到调用方。
  */
 export abstract class TypeStateEngine<Live extends AgentState, S extends AgentState> implements AgentEngine<S> {
     protected readonly spec: AgentSpec;
@@ -259,6 +338,7 @@ export abstract class TypeStateEngine<Live extends AgentState, S extends AgentSt
     protected readonly handlers: AgentPhaseHandlers<Live>;
     protected readonly transitions: AgentStateTransition<Live, S>;
     protected readonly makeInitial: (spec: AgentSpec) => S;
+    protected readonly effects: EngineEffects;
     protected current: S;
 
     constructor(
@@ -275,6 +355,7 @@ export abstract class TypeStateEngine<Live extends AgentState, S extends AgentSt
         this.handlers = handlers;
         this.transitions = transitions;
         this.makeInitial = makeInitial;
+        this.effects = createEffects(deps, spec, (event) => this.emit(event));
         this.current = initialState && isLivePhase(initialState.phase) ? (initialState as S) : makeInitial(spec);
     }
 
@@ -300,12 +381,37 @@ export abstract class TypeStateEngine<Live extends AgentState, S extends AgentSt
         }
 
         const live = this.current as unknown as Extract<Live, { phase: typeof phase }>;
-        const output = await handler(live, this.deps);
+        let output: AgentOutput;
+        try {
+            output = await handler(live, this.effects);
+        } catch (error) {
+            // 引擎抛错 → 统一 error 终止（错误保留类型，供 run 结果透传）
+            output = { done: { reason: "error" }, metadata: { error: toEngineError(error) } };
+        }
+        // 运行时统一提交副作用：消息进上下文、记忆进长期存储
+        await this.commit(output);
         this.current = transition(live, output);
-        return { phase, state: this.current, output };
+        const step: AgentStep<S> = { phase, state: this.current, output };
+        this.emit({ type: "step", step });
+        return step;
     }
 
     async reset(): Promise<void> {
         this.current = this.makeInitial(this.spec);
+    }
+
+    private async commit(output: AgentOutput): Promise<void> {
+        if (output.messages?.length) {
+            this.deps.context.appendMany(output.messages);
+        }
+        if (output.memory?.length) {
+            await this.deps.memory.store(output.memory);
+        }
+    }
+
+    private emit(event: AgentEvent): void {
+        for (const observer of this.deps.observers ?? []) {
+            observer.onEvent(event);
+        }
     }
 }
