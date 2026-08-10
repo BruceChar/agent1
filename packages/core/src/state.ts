@@ -31,7 +31,7 @@ export type AgentPhase =
     | "error"
     | (string & {});
 
-export type AgentStopReason = "complete" | "max_steps" | "aborted" | "error";
+export type AgentStopReason = "complete" | "max_steps" | "budget" | "aborted" | "error";
 
 /** 一步操作的声明式产物：引擎只消费这些，不直接执行。 */
 export interface AgentOutput {
@@ -66,7 +66,6 @@ export interface StateData {
 export interface AgentState<P extends AgentPhase = AgentPhase> {
     phase: P;
     stepCount: number;
-    maxSteps: number;
     data: StateData;
     stopReason?: AgentStopReason;
 }

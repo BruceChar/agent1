@@ -29,6 +29,16 @@ import type { AgentMemory } from "./memory.ts";
 import type { AgentStep, AgentStopReason } from "./state.ts";
 import type { AgentEngine, AgentParadigm } from "./loop-engine.ts";
 
+/** 单次执行预算：运行时统一执行（范式不再自行判断），超限即终止。 */
+export interface AgentBudget {
+    /** 最大步数。 */
+    maxSteps?: number;
+    /** 最大累计 token 用量。 */
+    maxTokens?: number;
+    /** 最大单步耗时（ms）。 */
+    maxStepTimeMs?: number;
+}
+
 /** Agent 声明式定义：只含与 Provider 无关的配置。 */
 export interface AgentSpec {
     /** 可选；缺省由实现生成唯一 id。 */
@@ -38,8 +48,8 @@ export interface AgentSpec {
     systemPrompt?: string;
     /** 工具白名单；缺省 = 全部可用工具。 */
     tools?: string[];
-    /** 单次执行最大步数（引擎循环上限）。 */
-    maxSteps?: number;
+    /** 执行预算（steps / tokens / time），由运行时统一执行。 */
+    budget?: AgentBudget;
     /** 上下文窗口选项（初始消息 / 消息上限）。 */
     context?: ContextOptions;
 }
@@ -52,13 +62,9 @@ export interface AgentInput {
     attachments?: AgentAttachment[];
 }
 
-/** submit() 每轮运行选项：本轮信号与观察者（不传入则沿用上一次的设置）。 */
+/** submit() 每轮运行选项：本轮信号（不传入则沿用上一次的设置）。 */
 export interface AgentRunOptions {
     signal?: AbortSignal;
-    /** 推理文本增量回调（流式输出）。 */
-    onDelta?: (text: string) => void;
-    /** 每步完成回调（步骤事件）。 */
-    onStep?: (step: AgentStep) => void;
 }
 
 /** run() 的执行结果：结果、轨迹、用量与终止原因。 */

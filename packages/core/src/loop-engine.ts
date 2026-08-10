@@ -15,13 +15,41 @@
  *   - AgentEngine（内层 loop）：只有 state / done / next / reset，不关心模型
  */
 
-import type { AgentSpec } from "./agent.ts";
+import type { AgentRunResult, AgentSpec } from "./agent.ts";
 import type { AgentContext, ContextPolicy } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
-import type { LLMProvider } from "./provider.ts";
-import type { ToolRegistry } from "./tool.ts";
-import type { AgentLogger } from "./types.ts";
+import type { AgentMessage } from "./message.ts";
+import type { LLMProvider, LLMResponse, LLMUsage } from "./provider.ts";
+import type { ToolCall, ToolRegistry, ToolResult, ToolSchema } from "./tool.ts";
+import type { AgentLogger, Awaitable } from "./types.ts";
 import type { AgentOutput, AgentState, AgentStep } from "./state.ts";
+
+/**
+ * 运行时事件流：Agent 执行过程中所有可观测事件。
+ * 观察者（CLI / UI / 日志 / tracing）订阅它，替代散落的单点回调。
+ */
+export type AgentEvent =
+    /** 模型文本增量（流式输出）。 */
+    | { type: "stream"; text: string }
+    /** 思维链增量。 */
+    | { type: "reasoning"; text: string }
+    /** 工具调用开始（含参数）。 */
+    | { type: "tool-call"; call: ToolCall }
+    /** 工具执行完成（含结果）。 */
+    | { type: "tool-result"; result: ToolResult }
+    /** 每步完成（状态流转 + 本步产物）。 */
+    | { type: "step"; step: AgentStep }
+    /** 累计 token 用量更新。 */
+    | { type: "usage"; usage: LLMUsage }
+    /** 整轮执行结束。 */
+    | { type: "finished"; result: AgentRunResult }
+    /** 执行出错（run 结果 error 非空时发出）。 */
+    | { type: "error"; error: Error };
+
+/** 事件观察者：订阅 AgentEvent。 */
+export interface AgentObserver {
+    onEvent(event: AgentEvent): void;
+}
 
 /** 引擎的依赖注入面：spec（声明式）之外的运行时组件全部在此。 */
 export interface AgentDependencies {
@@ -37,10 +65,40 @@ export interface AgentDependencies {
     policy?: ContextPolicy;
     logger?: AgentLogger;
     signal?: AbortSignal;
-    /** 推理文本增量回调：流式输出观察者（CLI / UI 可逐字渲染）。 */
-    onDelta?: (text: string) => void;
-    /** 每步执行完成后的回调（步骤事件：状态流转 + 本步产物）。 */
-    onStep?: (step: AgentStep) => void;
+    /** 运行时事件观察者（流式文本 / 工具轨迹 / 步骤 / 完成）。 */
+    observers?: AgentObserver[];
+    /** 工具执行前的审批钩子；拒绝（false）的调用将返回 isError 结果。 */
+    approveTool?: (call: ToolCall) => Awaitable<boolean>;
+}
+
+/** 引擎调用模型的请求（消息为单一货币 AgentMessage）。 */
+export interface AskRequest {
+    messages: AgentMessage[];
+    tools?: ToolSchema[];
+    model?: string;
+    maxTokens?: number;
+    temperature?: number;
+    extra?: Record<string, unknown>;
+}
+
+/** 引擎视角的运行时快照：模型可见消息 + 白名单工具 schema。 */
+export interface EngineView {
+    messages: AgentMessage[];
+    tools: ToolSchema[];
+}
+
+/**
+ * 引擎能力句柄：范式只能通过这些端口触达运行时（最小权限 / 依赖倒置）。
+ * 引擎不再接触 context / memory / tools / provider 实现：
+ *   - view()：只读构建模型可见视图；
+ *   - ask()：只读调用模型（错误原样抛出，由运行时统一兜底）；
+ *   - execute()：执行工具调用（审批钩子在此生效）。
+ * 写入（消息 / 记忆）由引擎通过 AgentOutput 声明，运行时统一提交。
+ */
+export interface EngineEffects {
+    view(): Promise<EngineView>;
+    ask(request: AskRequest): Promise<LLMResponse>;
+    execute(calls: ToolCall[]): Promise<ToolResult[]>;
 }
 
 /**
@@ -94,7 +152,7 @@ export interface AgentParadigm {
 export type AgentPhaseHandlers<S extends AgentState> = {
     [P in S["phase"]]: (
         state: Extract<S, { phase: P }>,
-        deps: AgentDependencies,
+        effects: EngineEffects,
     ) => Promise<AgentOutput>;
 };
 
