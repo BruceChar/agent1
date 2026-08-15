@@ -21,7 +21,7 @@ import type { AgentMemory } from "./memory.ts";
 import type { AgentMessage } from "./message.ts";
 import type { LLMProvider, LLMResponse, LLMUsage } from "./provider.ts";
 import type { ToolCall, ToolResult, ToolSchema } from "./tool.ts";
-import type { CapabilityRegistry } from "./capability.ts";
+import type { CapabilityRegistry, Workspace } from "./capability.ts";
 import type { MessageBus } from "./bus.ts";
 import type { AgentLogger, Awaitable } from "./types.ts";
 import type { AgentOutput, AgentState, AgentStep } from "./state.ts";
@@ -62,8 +62,10 @@ export interface AgentDependencies {
     provider: LLMProvider;
     context: AgentContext;
     memory: AgentMemory;
-    /** 能力面（Tool / MCP / Function / Skill 统一）。 */
+    /** 能力面（Tool / MCP / HTTP / Skill 统一）。 */
     capabilities: CapabilityRegistry;
+    /** Session 文件作用域：解析后注入 InvokeContext，能力不自决环境。 */
+    workspace?: Workspace;
     /** Agent 的唯一对外通信端口。 */
     bus: MessageBus;
     /** 上下文窗口策略（pin / retail / compress）。 */

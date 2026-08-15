@@ -38,9 +38,11 @@ function twoPhaseProvider(): LLMProvider {
 test("ReAct 完整流转：think(工具) → act → observe → think(答案) → done", async () => {
     const tools = createCapabilityRegistry([
         {
-            definition: { name: "bash", description: "bash", kind: "tool" },
+            name: "bash",
+            description: "bash",
+            kind: "tool",
             async invoke() {
-                return { callId: "", output: "ls 输出" };
+                return { output: "ls 输出" };
             },
         },
     ]);

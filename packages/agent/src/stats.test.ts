@@ -47,9 +47,11 @@ function toolThenAnswerProvider(): LLMProvider {
 
 test("ExecutionStats：步数 / 阶段分布 / LLM 与工具调用 / 用量 / 耗时", async () => {
     const bash: Capability = {
-        definition: { name: "bash", description: "bash", kind: "tool" },
+        name: "bash",
+        description: "bash",
+        kind: "tool",
         async invoke() {
-            return { callId: "", output: "ls 输出" };
+            return { output: "ls 输出" };
         },
     };
     const runtime = createAgentRuntime(

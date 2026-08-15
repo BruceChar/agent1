@@ -26,6 +26,8 @@ import { program } from "commander";
 import { emitKeypressEvents } from "node:readline";
 import readline from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import {
     bashTool,
     createAgentRuntime,
@@ -48,6 +50,7 @@ import type {
     AgentParadigm,
     AgentSpec,
     LLMProvider,
+    Workspace,
 } from "@agent-one/core";
 
 program
@@ -168,11 +171,21 @@ const cliObserver: AgentObserver = {
     },
 };
 
+/** per-Session 工作目录：bash 等能力只在该目录内执行（能力不自决环境，不回退宿主 cwd）。 */
+function createSessionWorkspace(): Workspace {
+    const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+    const sessionId = c && typeof c.randomUUID === "function" ? c.randomUUID() : `s-${Date.now()}`;
+    const cwd = resolve(".agent-one", "sessions", sessionId, "work");
+    mkdirSync(cwd, { recursive: true });
+    return { cwd, writableRoots: [cwd] };
+}
+
 /** Agent 长期持有的依赖；provider / signal 按需注入。 */
 const baseDeps: Omit<AgentDependencies, "signal" | "provider"> = {
     context: createContext(),
     memory: createMemory(),
     capabilities: createCapabilityRegistry([bashTool]),
+    workspace: createSessionWorkspace(),
     bus: createMessageBus(),
     observers: [cliObserver],
 };
@@ -515,6 +528,7 @@ async function cleanupAndExit(): Promise<void> {
     }
 
     console.log(`Engine mode: ${paradigm.name} | Provider: ${currentProvider.name}`);
+    console.log(`Workspace: ${baseDeps.workspace?.cwd ?? "(none)"}（bash 等能力只在此目录内执行）`);
     console.log("输入 /exit 或 Ctrl+D 退出；Ctrl+C 中断当前回合；/help 查看命令");
 
     // 非 TTY（管道输入）：readline 行模式

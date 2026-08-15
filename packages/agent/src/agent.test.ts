@@ -34,9 +34,11 @@ function answeringProvider(content = "答案"): LLMProvider {
 
 function loopCapability(): Capability {
     return {
-        definition: { name: "loop", description: "loop", kind: "tool" },
+        name: "loop",
+        description: "loop",
+        kind: "tool",
         async invoke() {
-            return { callId: "", output: "loop" };
+            return { output: "loop" };
         },
     };
 }
@@ -165,10 +167,12 @@ test("能力审批：拒绝返回 isError 结果，能力本体不执行", async
         },
     };
     const bash: Capability = {
-        definition: { name: "bash", description: "bash", kind: "tool" },
+        name: "bash",
+        description: "bash",
+        kind: "tool",
         async invoke() {
             executed += 1;
-            return { callId: "", output: "ok" };
+            return { output: "ok" };
         },
     };
     const runtime = createAgentRuntime(

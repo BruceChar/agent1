@@ -20,9 +20,9 @@ import type {
     AgentStep,
     AgentStopReason,
     AskRequest,
-    CapabilityInvokeContext,
     EngineEffects,
     EngineView,
+    InvokeContext,
     LLMFinishReason,
     LLMRequest,
     LLMResponse,
@@ -132,7 +132,7 @@ export function createEffects(
             return askModel(deps, request, emit);
         },
         execute(calls: ToolCall[]): Promise<ToolResult[]> {
-            return executeToolCalls(deps, calls, emit);
+            return executeToolCalls(deps, spec, calls, emit);
         },
     };
 }
@@ -228,72 +228,55 @@ async function aggregateStream(
     return response;
 }
 
-/** 顺序执行工具调用（审批钩子生效）；单个工具失败不中断其余调用。 */
+/**
+ * 顺序执行工具调用：统一走 CapabilityRegistry.invoke（单入口）。
+ * 白名单（spec.tools）/ schema 校验 / 审批 / 超时 全部在单入口内实施；
+ * 引擎只负责：事件发射（tool-call / tool-result）与 ToolResult 包装（callId 归属消息面）。
+ * 单个工具失败不中断其余调用。
+ */
 export async function executeToolCalls(
     deps: AgentDependencies,
+    spec: AgentSpec,
     calls: ToolCall[],
     emit: (event: AgentEvent) => void = () => {},
 ): Promise<ToolResult[]> {
     const results: ToolResult[] = [];
     for (const call of calls) {
         emit({ type: "tool-call", call });
-        const capability = deps.capabilities.get(call.name);
         const startedAt = Date.now();
-        if (!capability) {
-            const result: ToolResult = {
-                callId: call.id,
-                output: `unknown tool: ${call.name}`,
-                isError: true,
-                durationMs: 0,
-            };
-            results.push(result);
-            emit({ type: "tool-result", result });
-            continue;
+        const ctx: InvokeContext = {
+            sessionId: deps.context.sessionId,
+            ...(deps.signal ? { signal: deps.signal } : {}),
+            ...(deps.logger ? { log: deps.logger.log } : {}),
+            ...(deps.workspace ? { workspace: deps.workspace } : {}),
+            ...(spec.tools ? { allowedTools: spec.tools } : {}),
+            ...(deps.approveTool
+                ? {
+                      approve: (name: string, input: unknown) =>
+                          deps.approveTool!({ id: call.id, name, arguments: toRecord(input) }),
+                  }
+                : {}),
+        };
+        const invokeResult = await deps.capabilities.invoke(call.name, call.arguments, ctx);
+        const result: ToolResult = {
+            callId: call.id,
+            output: invokeResult.output,
+            durationMs: Date.now() - startedAt,
+        };
+        if (invokeResult.isError !== undefined) {
+            result.isError = invokeResult.isError;
         }
-        if (deps.approveTool) {
-            let approved = false;
-            try {
-                approved = await deps.approveTool(call);
-            } catch {
-                approved = false;
-            }
-            if (!approved) {
-                const result: ToolResult = {
-                    callId: call.id,
-                    output: `tool call rejected: ${call.name}`,
-                    isError: true,
-                    durationMs: Date.now() - startedAt,
-                };
-                results.push(result);
-                emit({ type: "tool-result", result });
-                continue;
-            }
-        }
-        try {
-            const execCtx: CapabilityInvokeContext = { sessionId: deps.context.sessionId };
-            if (deps.signal) execCtx.signal = deps.signal;
-            if (deps.logger) execCtx.log = deps.logger.log;
-            const toolResult = await capability.invoke(call.arguments, execCtx);
-            const result: ToolResult = {
-                callId: call.id,
-                output: toolResult.output,
-                durationMs: Date.now() - startedAt,
-            };
-            if (toolResult.isError !== undefined) result.isError = toolResult.isError;
-            results.push(result);
-            emit({ type: "tool-result", result });
-        } catch (error) {
-            const result: ToolResult = {
-                callId: call.id,
-                output: error instanceof Error ? error.message : String(error),
-                durationMs: Date.now() - startedAt,
-            };
-            result.isError = true;
-            results.push(result);
-            emit({ type: "tool-result", result });
-        }
+        results.push(result);
+        emit({ type: "tool-result", result });
     }
     return results;
+}
+
+/** 归一化工具参数为 Record（模型面 ToolCall.arguments 约定为对象）。 */
+function toRecord(input: unknown): Record<string, unknown> {
+    return typeof input === "object" && input !== null && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
 }
 
 export function toMemoryRecords(results: ToolResult[]): MemoryRecord[] {
