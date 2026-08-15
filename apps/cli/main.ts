@@ -33,16 +33,14 @@ import {
     createAgentRuntime,
     createCapabilityRegistry,
     createContext,
-    createDeepSeekProvider,
     createMemory,
     createMessageBus,
-    createProviderProxy,
-    DEEPSEEK_V4_FLASH,
-    DEEPSEEK_V4_PRO,
     defaultParadigm,
     prethinkPlanExecuteParadigm,
     reactParadigm,
 } from "@agent-one/agent";
+import { createDeepSeekClient, DEEPSEEK_V4_FLASH, DEEPSEEK_V4_PRO } from "@agent-one/provider-deepseek";
+import type { ProviderClientEvent } from "@agent-one/provider-client";
 import type { AgentRuntime } from "@agent-one/agent";
 import type {
     AgentDependencies,
@@ -80,24 +78,42 @@ interface ProviderOption {
     create(): LLMProvider;
 }
 
-/** 可选 Provider：切换 = runtime.updateProvider(组装好的装饰器)，不重建。 */
+/** Provider client 事件 → 控制台（监测 / 重试 / 错误可视化；正常响应静默）。 */
+const providerEventLogger = (event: ProviderClientEvent): void => {
+    switch (event.type) {
+        case "retry":
+            console.log(`→ provider retry #${event.attempt + 1} (${event.error.code}), delay ${event.delayMs}ms`);
+            break;
+        case "error":
+            console.log(`→ provider error [${event.error.code}] ${event.error.message}`);
+            break;
+        default:
+            break;
+    }
+};
+
+/** 可选 Provider：切换 = runtime.updateProvider(厂商具体化的 client)，不重建。 */
 const providerOptions: ProviderOption[] = [
     {
         name: "DeepSeek V4 Flash",
         description: "通用 / 高并发，默认模型 deepseek-v4-flash",
         create: () =>
-            createProviderProxy({
-                provider: createDeepSeekProvider({ name: "DeepSeek V4 Flash", defaultModel: DEEPSEEK_V4_FLASH }),
+            createDeepSeekClient({
+                name: "DeepSeek V4 Flash",
+                defaultModel: DEEPSEEK_V4_FLASH,
                 maxRetries: 2,
+                onEvent: providerEventLogger,
             }),
     },
     {
         name: "DeepSeek V4 Pro",
         description: "深度推理 / Agent 场景，默认模型 deepseek-v4-pro",
         create: () =>
-            createProviderProxy({
-                provider: createDeepSeekProvider({ name: "DeepSeek V4 Pro", defaultModel: DEEPSEEK_V4_PRO }),
+            createDeepSeekClient({
+                name: "DeepSeek V4 Pro",
+                defaultModel: DEEPSEEK_V4_PRO,
                 maxRetries: 2,
+                onEvent: providerEventLogger,
             }),
     },
 ];

@@ -1,29 +1,14 @@
-/**
- * LLM Provider 抽象（依赖倒置）。
- *
- * 原则：框架核心只依赖本接口，不导入任何具体 SDK；厂商差异由 Adapter 收敛。
- *   - 短期：用 OpenAI SDK 封装 OpenAICompatibleProvider（DeepSeek / Kimi / 智谱…）
- *   - 长期：出现不兼容厂商时新增 Adapter，框架核心零改动
- *
- * 统一一次性补全（ask）与流式补全（askStream），预留工具调用能力。
- */
 
 import type { AgentMessage } from "./message.ts";
 import type { ToolCall, ToolSchema } from "./tool.ts";
 
-/** 模型可消费 / 生产的内容类型（联合类型，不再是裸 string）。 */
 export type ContentType = "text" | "image" | "audio" | "video" | "file";
 
-/**
- * 通用请求参数；消息为全系统统一的 AgentMessage（单一货币），
- * 厂商格式转换由 Adapter 完成；extra 容纳厂商特有参数（透传）。
- */
 export interface LLMRequest {
     /** 缺省使用 provider.defaultModel。 */
     model?: string;
     messages: AgentMessage[];
     temperature?: number;
-    maxTokens?: number;
     tools?: ToolSchema[];
     stop?: string[];
     signal?: AbortSignal;
@@ -91,13 +76,14 @@ export interface ProviderModel {
 export interface LLMProvider {
     readonly id: string;
     readonly name: string;
-    /** 客户端绑定的默认模型；LLMRequest.model 缺省时使用。 */
     readonly defaultModel?: string;
     readonly models: ProviderModel[];
-    /** 一次性补全。 */
+
     ask(request: LLMRequest): Promise<LLMResponse>;
-    /** 流式补全，返回 AsyncIterable（Node / 浏览器均可 for await）。 */
+
     askStream(request: LLMRequest): AsyncIterable<LLMStreamChunk>;
-    /** 动态模型列表查询（可选）。 */
+
     listModels?(): Promise<string[]>;
+
+    userBalance?(): Promise<{ balance: number; currency: string }>;
 }

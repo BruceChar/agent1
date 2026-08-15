@@ -56,8 +56,8 @@ export interface AgentObserver {
 /** 引擎的依赖注入面：spec（声明式）之外的运行时组件全部在此。 */
 export interface AgentDependencies {
     /**
-     * 统一模型接入接口（LLMProvider）。重试 / 日志 / 错误映射等横切关注点
-     * 由实现层的装饰器（createProviderProxy，同样实现 LLMProvider）完成，引擎无感知。
+     * 统一模型接入接口（LLMProvider）。重试 / 日志 / 错误映射 / 监测等横切关注点
+     * 由 client 层（@agent-one/provider-client，同样实现 LLMProvider）完成，引擎无感知。
      */
     provider: LLMProvider;
     context: AgentContext;

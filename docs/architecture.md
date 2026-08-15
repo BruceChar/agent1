@@ -116,12 +116,29 @@ invoke(name, input, ctx):
 
 ## 7. Provider 栈
 
+四层，各司其职；引擎只依赖 `LLMProvider` 契约，client / bridge 对引擎完全透明：
+
 ```
 核心 / 引擎 → LLMProvider（唯一契约：ask / askStream / models / defaultModel）
-  → Provider Gateway（装饰器：重试 / 超时 / 错误映射 / 日志，实现同一契约，对上层透明）
-  → Provider Adapter（canonical Message ↔ 厂商格式；厂商差异收敛在此）
-  → Protocol Client / Vendor SDK（实现细节，不作契约）
+  → Client（@agent-one/provider-client，观察者层）
+      日志 / 事件 / 监测 + 重试 / 超时 / 错误映射；
+      实现同一 LLMProvider 契约，提供 stats 指标；不碰业务状态
+  → Bridge（@agent-one/adapter-pi-ai，唯一转换点）
+      pi-ai ↔ LLMProvider 契约：AgentMessage[] ↔ pi Context（含 JSON Schema → TypeBox）、
+      pi 流式事件 → LLMStreamChunk（thinking_delta→reasoningDelta、toolcall_*→toolCallDelta）、
+      pi usage → LLMUsage、pi 错误 → ProviderError；无任何横切面
+  → pi-ai（@earendil-works/pi-ai，第三方）
+      协议实现 + 厂商目录（OpenAI / Anthropic / DeepSeek / Gemini …），
+      厂商知识（模型表 / thinking 参数 / reasoning_content 回放要求）全部内置
+  → Provider（@agent-one/provider-deepseek，厂商具体化 + 组装）
+      只做组装：选 pi-ai 的 DeepSeek provider → bridge → client，
+      对外唯一入口 createDeepSeekClient()，日志 / 事件 / 监测 / 重试 / 超时一次就位
 ```
+
+- **client 是"上一层"**：`createProviderClient({ provider, maxRetries, timeoutMs, logger, onEvent })` 包装任意 LLMProvider；事件（request / stream-delta / response / retry / error）+ 监测（`stats`：requestCount / retryCount / errorCount / totalTokens / totalDurationMs）都在这层；组装发生在 wiring 层，谁用谁包。
+- **协议映射外包给 pi-ai**：不再为每家厂商手写 adapter——协议实现、模型目录、厂商特例（DeepSeek `reasoning_content` 回放、Anthropic thinking budget 等）由 pi-ai 维护。系统只有一个 bridge 做契约翻译，厂商"横向扩展"成本归零。
+- **每个 provider 只做具体化 + 组装**：`createDeepSeekClient()` = client → bridge → pi-ai(deepseek)。**不暴露裸 provider 函数**（与能力层"单入口"原则一致，避免第二条绕过观测/治理的调用路径）；需要裸 provider 的高级用法直接用 adapter-pi-ai 组装。
+- **换库 / 升级 pi-ai** 只影响 bridge 一个文件：引擎与 client 只认 `LLMProvider` 契约。
 
 能力声明（`ProviderCapabilities`）：当前仅 `maxInputTokens` 被消费（上下文窗口上限）；`supportsToolCalls / inputTypes / supportsStructuredOutput / maxOutputTokens` 的创建期强制校验为后续——现状是绑定前不做能力校验，不兼容组合延迟到调用期才报错。
 
@@ -136,6 +153,7 @@ invoke(name, input, ctx):
 ## 9. 可观测性与治理
 
 - 事件流（`AgentEvent`）：stream / reasoning / tool-call / tool-result / step / usage / finished / error，观察者订阅（CLI 流式渲染、预算、结果捕获都走它）；观察者异常不阻断执行。
+- Provider 观测（client 层）：`ProviderClientEvent`（request / stream-delta / response / retry / error）+ `stats`（requestCount / retryCount / errorCount / totalTokens / totalDurationMs），宿主可订阅事件或定时采样指标。
 - 治理（预算 Governor）：外部观察者 + 收敛动作，独立于正确性内核。
 - trace（traceId/spanId 贯穿）与持久化 run log：后续。
 
@@ -148,6 +166,6 @@ invoke(name, input, ctx):
 
 ## 11. 现状对照
 
-**已实现**：单一消息货币、引擎-运行时边界（声明式产物 + 统一提交）、Capability 统一契约 + 单入口（白名单 / schema 校验 / 审批 / 超时）、bash 工作目录强制、Provider 装饰器（ask 路径）、type-state 双范式、事件流、预算 Governor、per-Session workspace（CLI）。
+**已实现**：单一消息货币、引擎-运行时边界（声明式产物 + 统一提交）、Capability 统一契约 + 单入口（白名单 / schema 校验 / 审批 / 超时）、bash 工作目录强制、Provider 四层栈（core 契约 → client 观察者 → pi-ai bridge → pi-ai 协议+厂商目录，provider 包只做具体化+组装，单入口 `createDeepSeekClient`，含 client 事件与 stats 监测）、type-state 双范式、事件流、预算 Governor、per-Session workspace（CLI）。
 
 **后续**（契约已留位）：checkpoint / 事件日志恢复、Envelope 模式维度与分布式 transport、trace 贯穿、上下文压缩自动恢复、Provider 能力创建期强制校验、canonical state schema 化、沙箱强隔离、多 Agent 协作。
