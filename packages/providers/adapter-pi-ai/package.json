@@ -1,0 +1,24 @@
+{
+  "name": "@agent-one/adapter-pi-ai",
+  "version": "1.0.0",
+  "description": "pi-ai 桥接 adapter：@earendil-works/pi-ai ↔ LLMProvider 契约（唯一转换点）",
+  "main": "index.js",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/pi-ai-adapter.test.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@agent-one/core": "workspace:*",
+    "@earendil-works/pi-ai": "^0.84.2"
+  },
+  "devDependencies": {
+    "@agent-one/provider-client": "workspace:*",
+    "@types/node": "^26.1.2"
+  }
+}

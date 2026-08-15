@@ -1,26 +1,25 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { ProviderError } from "@agent-one/core";
-import { createDeepSeekProvider } from "./deepseek.ts";
+import { createDeepSeekClient } from "./deepseek.ts";
+
+const messages = [
+    { id: "m1", role: "user" as const, content: [{ type: "text" as const, text: "hi" }], createdAt: 0 },
+];
 
 test("ask rejects with auth ProviderError when apiKey is missing", async () => {
-    const provider = createDeepSeekProvider({ apiKey: "" });
+    const client = createDeepSeekClient({ apiKey: "" });
     await assert.rejects(
-        () =>
-            provider.ask({
-                messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "hi" }], createdAt: 0 }],
-            }),
+        () => client.ask({ messages }),
         (error: unknown) => error instanceof ProviderError && error.code === "auth",
     );
 });
 
 test("askStream rejects with auth ProviderError when apiKey is missing", async () => {
-    const provider = createDeepSeekProvider({ apiKey: "" });
+    const client = createDeepSeekClient({ apiKey: "" });
     await assert.rejects(
         async () => {
-            for await (const _chunk of provider.askStream({
-                messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "hi" }], createdAt: 0 }],
-            })) {
+            for await (const _chunk of client.askStream({ messages })) {
                 // noop
             }
         },
@@ -28,14 +27,23 @@ test("askStream rejects with auth ProviderError when apiKey is missing", async (
     );
 });
 
-test("ask fails fast on unknown model before network when no apiKey", async () => {
-    const provider = createDeepSeekProvider({ apiKey: "" });
+test("ask fails fast on unknown model before network", async () => {
+    const client = createDeepSeekClient({ apiKey: "" });
     await assert.rejects(
-        () =>
-            provider.ask({
-                model: "not-a-model",
-                messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "hi" }], createdAt: 0 }],
-            }),
-        (error: unknown) => error instanceof ProviderError && error.code === "auth",
+        () => client.ask({ model: "not-a-model", messages }),
+        (error: unknown) => error instanceof ProviderError && error.code === "invalid_request",
     );
+});
+
+test("client emits events and tracks stats on failure", async () => {
+    const events: string[] = [];
+    const client = createDeepSeekClient({
+        apiKey: "",
+        onEvent: (event) => events.push(event.type),
+    });
+    await assert.rejects(() => client.ask({ messages }), ProviderError);
+    assert.ok(events.includes("request"), `missing request event: ${events.join(",")}`);
+    assert.ok(events.includes("error"), `missing error event: ${events.join(",")}`);
+    assert.equal(client.stats.requestCount, 1);
+    assert.equal(client.stats.errorCount, 1);
 });
