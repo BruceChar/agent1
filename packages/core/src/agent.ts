@@ -1,7 +1,14 @@
 /**
- * Agent: 本质是一个带有非确定性推理能力的自治状态机
- * Agent作为第一公民存在。
- * 交互统一由Message驱动，Agent、引擎、上下文与Provider请求全部流通同一种Message。
+ * Agent: 本质是一个带有非确定性推理能力的状态机，一个目标驱动的反馈闭环，非确定性函数
+ * Agent = Goal + Loop + Action + Feedback + State
+ * 目标: 必须知道要达成什么
+ * 感知/状态：必须知道当前环境或任务处于什么状态
+ * 决策：必须根据当前状态和目标，选择下一步动作
+ * 行动：必须能对环境产生因果影响
+ * 反馈：必须观察行动的结果，并据此更新下一步决策
+ * 终止/边界: 必须知道何时成功、失败、停止和交回人类
+ * 
+ * Harness: 让Agent这个反馈闭环持续稳定可靠输出的控制系统。
  */
 
 import type { AgentAttachment, AgentMessage } from "./message.ts";

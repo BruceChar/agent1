@@ -72,7 +72,6 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
             maxInputTokens: model.contextWindow,
             maxOutputTokens: model.maxTokens,
             inputTypes: toContentTypes(model.input),
-            outputTypes: ["text"],
         },
     }));
 
@@ -115,13 +114,12 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
                             yield { contentDelta: event.delta };
                             break;
                         case "thinking_delta":
-                            yield { contentDelta: "", reasoningDelta: event.delta };
+                            yield { reasoningDelta: event.delta };
                             break;
                         case "toolcall_delta": {
                             const block = event.partial.content[event.contentIndex];
                             if (block?.type === "toolCall") {
                                 yield {
-                                    contentDelta: "",
                                     toolCallDelta: {
                                         id: block.id,
                                         name: block.name,
@@ -132,10 +130,10 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
                             break;
                         }
                         case "toolcall_end":
-                            yield { contentDelta: "", toolCallDelta: event.toolCall };
+                            yield { toolCallDelta: event.toolCall };
                             break;
                         case "done": {
-                            const chunk: LLMStreamChunk = { contentDelta: "" };
+                            const chunk: LLMStreamChunk = {};
                             if (event.reason) {
                                 chunk.finishReason = toFinishReason(event.reason);
                             }

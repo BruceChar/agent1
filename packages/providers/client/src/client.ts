@@ -281,8 +281,12 @@ export function createProviderClient(options: ProviderClientOptions): ProviderCl
         },
     };
 
+    // 扩展成员透传（装饰器透明）：client 不实现扩展，只转发底层 provider 的可选能力
     if (inner.listModels) {
         client.listModels = () => inner.listModels!();
+    }
+    if (inner.getBalance) {
+        client.getBalance = () => inner.getBalance!();
     }
     return client;
 }

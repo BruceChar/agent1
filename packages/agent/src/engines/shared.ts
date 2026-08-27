@@ -146,13 +146,17 @@ async function askModel(
     request: AskRequest,
     emit: (event: AgentEvent) => void,
 ): Promise<LLMResponse> {
+    // 契约不建模的采样/厂商参数（含 maxTokens）一律经 extra 透传，由 adapter 收敛
+    const extra: Record<string, unknown> = { ...(request.extra ?? {}) };
+    if (request.maxTokens !== undefined) {
+        extra.maxTokens = request.maxTokens;
+    }
     const llmRequest: LLMRequest = {
         messages: request.messages,
         ...(request.tools?.length ? { tools: request.tools } : {}),
         ...(request.model !== undefined ? { model: request.model } : {}),
-        ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-        ...(request.extra ?? {}),
+        ...(Object.keys(extra).length > 0 ? { extra } : {}),
     };
     if (deps.signal) {
         llmRequest.signal = deps.signal;

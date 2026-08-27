@@ -1,11 +1,30 @@
-/**
- * 记忆抽象：长期记忆，不在乎存储形式（内存 / 磁盘 / 数据库 / 向量库）。
- *
- * 边界：只负责“记什么、怎么查”，不参与推理；
- * 引擎在 think 前 recall，在 observe / act 后 store。
- */
-
 import type { Awaitable } from "./types.ts";
+
+export interface IMemoryChunk<T> {
+    id: string;
+    content: T;
+    timestamp: number // epoch ms
+    keywords: string[];
+    meta?: Record<string, unknown>;
+}
+
+export interface IMemoryScope {
+    sessionId?: string;
+    agentId?: string;
+    workspace?: string;
+    userspace?: string;
+}
+
+export interface IMemoryQuery {
+
+}
+export interface IMemory<T = string> {
+    add(chunk: IMemoryChunk<T>): Promise<void>;
+
+    recall(): Promise<void>
+
+    clear(scope?: IMemoryScope): Promise<void>
+}
 
 export type MemoryRecordType = "message" | "summary" | "fact";
 
@@ -28,7 +47,7 @@ export interface MemoryQuery {
     vector?: string;
 }
 
-export interface AgentMemory {
+export interface IMemory {
     /** 实现标识："in-memory" | "file" | "sqlite" | "vector" ... */
     readonly kind: string;
     recall(query: MemoryQuery): Awaitable<MemoryRecord[]>;
