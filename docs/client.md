@@ -1,41 +1,28 @@
+
 # LLM Client & Observability 设计文档
 
 ## 1. 概述
 
-本文档定义 LLM 调用链路中 **Client 层** 与 **可观测性** 的设计规范。核心原则是：
+本文档定义 LLM 调用链路中 **Client 装饰器层** 与 **可观测性** 的设计规范。核心原则是：
 
-- **严格三层架构**：Application → Client → Provider，不引入第四层。
-- **可观测性是可插拔的横切关注点**：Telemetry、Logging、Alerting 均通过 Client 层的 `CallHook` / `StreamCallHook` 机制注入，非必需，可整体移除。
+- **基础两层架构**：Application → Provider，Client 层是 **可选的 Provider 装饰器**，实现与 Provider 相同的接口，用于注入横切关注点。
+- **可观测性是可插拔的横切关注点**：Telemetry、Logging、Alerting 均通过 Client 装饰器的 `CallHook` / `StreamCallHook` 机制注入，非必需，可整体移除。
 - **零存储观测**：`LLMCallData` 只记录统计数字与元数据，不保留原始上下文内容。
 - **流式独立生命周期**：流式调用拥有独立的 Hook 接口，首 token 时间（TTFT）作为一等指标。
-- **调用身份贯穿**：每次逻辑调用由 Client 层生成唯一 `callId`，贯穿所有 Hook 回调，确保有状态 Hook 能正确关联并发请求与重试尝试。
+- **调用身份贯穿**：每次逻辑调用由 Client 装饰器生成唯一 `callId`，贯穿所有 Hook 回调，确保有状态 Hook 能正确关联并发请求与重试尝试。
 
 ---
 
-## 2. 分层架构
+## 2. 架构
+
+### 2.1 基础两层
 
 ```
 ┌─────────────────────────────────────────┐
 │         Application Layer               │
 │   - 业务编排（Agent / Chat / RAG）       │
 │   - 构造消息列表，标记消息来源             │
-│   - 透传 telemetry baggage              │
 │   - 消费流式输出（AsyncIterable）        │
-├─────────────────────────────────────────┤
-│         Client Layer                    │
-│  ┌─────────────────────────────────┐    │
-│  │  Core:                          │    │
-│  │    • 超时控制（connect / read）  │    │
-│  │    • 重试策略（固定 / 指数退避） │    │
-│  │    • 错误映射（网络错误 → 业务码）│    │
-│  │    • callId 生成与贯穿           │    │
-│  │                                 │    │
-│  │  Extension Points (Hooks):      │    │
-│  │    • LoggerHook                 │    │
-│  │    • MetricsHook                │    │
-│  │    • AlertingHook               │    │
-│  │    • TelemetryHook (LLMCallData)│    │
-│  └─────────────────────────────────┘    │
 ├─────────────────────────────────────────┤
 │         Provider Layer                  │
 │   - LLMRequest / LLMResponse 协议对象   │
@@ -45,13 +32,61 @@
 └─────────────────────────────────────────┘
 ```
 
+`packages/core` 定义了 `Provider` 接口，`runtime` 直接依赖该接口。**无 Client 层时，系统仍可完整运行。**
+
+### 2.2 可选装饰器层（Client）
+
+Client 实现 `Provider` 接口，对 `runtime` 完全透明。它包装一个真实的 `Provider` 实例，并额外提供：
+
+- 超时控制（connect / read）
+- 重试策略（固定 / 指数退避）
+- 错误映射（网络错误 → 业务码）
+- 连接池管理
+- Hook 调度（可观测性注入点）
+
+```
+┌─────────────────────────────────────────┐
+│         Application Layer               │
+├─────────────────────────────────────────┤
+│    Client (implements Provider)         │
+│  ┌─────────────────────────────────┐    │
+│  │  Core:                          │    │
+│  │    • 超时控制                   │    │
+│  │    • 重试策略                   │    │
+│  │    • 错误映射                   │    │
+│  │    • callId 生成与传递          │    │
+│  │                                 │    │
+│  │  Extension Points (Hooks):      │    │
+│  │    • LoggerHook                 │    │
+│  │    • MetricsHook                │    │
+│  │    • AlertingHook               │    │
+│  │    • TelemetryHook              │    │
+│  └─────────────────────────────────┘    │
+│              │ 委托调用                 │
+│              ▼                          │
+│         Provider Instance               │
+├─────────────────────────────────────────┤
+│         Provider Layer                  │
+└─────────────────────────────────────────┘
+```
+
+### 2.3 可观测性注入方式对比
+
+| 方式                             | 优点                                                 | 缺点                                                 |
+| -------------------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| **使用 Client 装饰器**     | 横切关注点集中管理，对业务透明，支持重试、超时等增强 | 需额外封装层                                         |
+| **直接使用 Provider**      | 简单，无额外抽象                                     | 可观测性需在应用层或 Provider 实现中自行处理，易分散 |
+| **包装单个 Provider 实例** | 灵活，可按需增强                                     | 每个 Provider 实例需单独包装，不便于统一管理         |
+
+**推荐**：当需要可观测性、重试、超时等能力时，使用 Client 装饰器包裹 Provider。
+
 ---
 
 ## 3. Client 层设计
 
 ### 3.1 核心职责边界
 
-Client 层是 Application 与 Provider 之间的**韧性层（Resilience Layer）**，职责严格限定为：
+Client 是 `Provider` 接口的装饰器，职责**仅限横切关注点**，不应包含任何业务逻辑：
 
 | 职责              | 归属           | 反例（不应做）                  |
 | ----------------- | -------------- | ------------------------------- |
@@ -542,9 +577,9 @@ class LLMCallTelemetryHook implements CallHook, StreamCallHook {
     this.inflight.delete(callId);
   }
 
-  async onFail(callId: string, error: Error, totalLatencyMs: number) {
-    // 流式 onFail 与标准 onFail 签名不同（没有 totalAttempts），需要区分
-    // 实际实现时可以重载或使用不同方法名，此处简化
+  // 流式 onFail 与标准 onFail 签名不同（没有 totalAttempts），需要区分
+  async onFailStream(callId: string, error: Error, totalLatencyMs: number) {
+    // 实际实现时可以重载或使用不同方法名
   }
 
   private buildCallData(params: {
@@ -615,3 +650,9 @@ class LLMCallTelemetryHook implements CallHook, StreamCallHook {
 - `callId` 在标准调用中贯穿所有尝试（重试时保持不变），在流式调用中贯穿整个流生命周期。
 - Hook 实现不得自行生成或修改 `callId`，只能作为关联键使用。
 - `callId` 可被 Application 层通过返回值或特定回调获取（如需在业务侧关联），但设计上不应强制。
+
+---
+
+## 7. 总结
+
+本设计将 Client 定位为 **可选的 Provider 装饰器**，不改变基础两层架构。可观测性通过 Hook 机制注入到该装饰器中，从而在保持业务代码简洁的同时，提供集中、可插拔的横切能力。若项目无需重试、超时等增强，可直接使用 Provider，此时可观测性需以其他方式实现。所有 Hook 回调通过 `callId` 关联，确保并发与重试场景下的状态一致性。整体方案具备错误隔离、可移除、降级友好等特性，适合生产环境使用。
