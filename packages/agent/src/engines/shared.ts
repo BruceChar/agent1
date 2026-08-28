@@ -304,11 +304,7 @@ export function lastAssistantText(output: AgentOutput): string | undefined {
     return undefined;
 }
 
-export function nextLive<P extends AgentPhase>(
-    phase: P,
-    current: AgentState,
-    data: StateData,
-): AgentState<P> {
+export function nextLive<P extends AgentPhase>(phase: P, current: AgentState, data: StateData): AgentState<P> {
     return { phase, stepCount: current.stepCount + 1, data };
 }
 

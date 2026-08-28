@@ -8,14 +8,7 @@ import {
     createMessageBus,
     prethinkPlanExecuteParadigm,
 } from "@agent-one/agent";
-import type {
-    AgentEvent,
-    AgentObserver,
-    Capability,
-    LLMProvider,
-    LLMResponse,
-    LLMStreamChunk,
-} from "@agent-one/core";
+import type { AgentEvent, AgentObserver, Capability, LLMProvider, LLMResponse, LLMStreamChunk } from "@agent-one/core";
 
 /** 流式回答 fake：contentDelta + usage + finishReason。 */
 function answeringProvider(content = "答案"): LLMProvider {
@@ -57,11 +50,9 @@ function baseDeps(provider: LLMProvider, observers: AgentObserver[] = []) {
 test("createAgentRuntime 不修改调用者上下文；消息由内核提交到 Agent 私有上下文", async () => {
     const callerContext = createContext();
     const snapshot = callerContext.snapshot();
-    const runtime = createAgentRuntime(
-        { name: "t" },
-        baseDeps(answeringProvider(), [{ onEvent() {} }]),
-        { input: { text: "hi" } },
-    );
+    const runtime = createAgentRuntime({ name: "t" }, baseDeps(answeringProvider(), [{ onEvent() {} }]), {
+        input: { text: "hi" },
+    });
 
     assert.deepEqual(callerContext.snapshot(), snapshot);
     const result = await runtime.run();
@@ -87,7 +78,13 @@ test("事件流：stream / reasoning / step / usage / finished 全量发射", as
     };
     const runtime = createAgentRuntime(
         { name: "t" },
-        baseDeps(provider, [{ onEvent(event) { events.push(event); } }]),
+        baseDeps(provider, [
+            {
+                onEvent(event) {
+                    events.push(event);
+                },
+            },
+        ]),
     );
     const result = await runtime.submit({ text: "hi" });
 
@@ -201,10 +198,7 @@ test("能力审批：拒绝返回 isError 结果，能力本体不执行", async
 });
 
 test("updateEngine 中途切换范式；引擎错误统一转 error 终止", async () => {
-    const runtime = createAgentRuntime(
-        { name: "t" },
-        baseDeps(answeringProvider("答案"), [{ onEvent() {} }]),
-    );
+    const runtime = createAgentRuntime({ name: "t" }, baseDeps(answeringProvider("答案"), [{ onEvent() {} }]));
     runtime.updateEngine(prethinkPlanExecuteParadigm);
     const r = await runtime.submit({ text: "plan" });
     assert.equal(r.stopReason, "complete");

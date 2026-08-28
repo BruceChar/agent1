@@ -56,7 +56,7 @@ program
     .description("Agent One CLI")
     .version("1.0.0")
     .argument("[prompt]", "要执行的任务（缺省进入交互模式）")
-    .option("-p, --paradigm <name>", "范式：react | prethink-plan-execute", "react")
+    .option("-p, --paradigm <name>", "范式：react | prethink-plan-execute", "react");
 
 program.parse();
 const options = program.opts();
@@ -162,7 +162,8 @@ const cliObserver: AgentObserver = {
                 console.log(`→ ${event.call.name}(${JSON.stringify(event.call.arguments)})`);
                 break;
             case "tool-result": {
-                const out = typeof event.result.output === "string" ? event.result.output : JSON.stringify(event.result.output);
+                const out =
+                    typeof event.result.output === "string" ? event.result.output : JSON.stringify(event.result.output);
                 console.log(`→ Result: ${out}${event.result.isError ? " [error]" : ""}`);
                 break;
             }
@@ -243,10 +244,7 @@ process.on("SIGINT", () => {
 /* ------------------------- 交互式菜单 ------------------------- */
 
 /** 打开选择菜单（TTY 下保持选择环境，↑/↓ + 回车 + 数字；非 TTY 退回行输入）。 */
-function openMenu(
-    title: string,
-    options: Array<{ name: string; description?: string }>,
-): Promise<number | undefined> {
+function openMenu(title: string, options: Array<{ name: string; description?: string }>): Promise<number | undefined> {
     if (!stdin.isTTY) {
         return fallbackLineMenu(title, options);
     }

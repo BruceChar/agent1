@@ -1,5 +1,3 @@
 /// LLM Call Data
 
-export interface LLMCallData {
-    
-}
+export interface LLMCallData {}

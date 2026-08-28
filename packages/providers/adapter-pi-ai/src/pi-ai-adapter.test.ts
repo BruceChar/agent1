@@ -1,6 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+    createModels,
+    fauxAssistantMessage,
+    fauxProvider,
+    fauxText,
+    fauxThinking,
+    fauxToolCall,
+} from "@earendil-works/pi-ai";
 import { ProviderError } from "@agent-one/core";
 import type { AgentMessage, LLMStreamChunk } from "@agent-one/core";
 import { createProviderClient } from "@agent-one/provider-client";
@@ -49,9 +56,18 @@ test("askStream：thinking_delta → reasoningDelta、text_delta → contentDelt
     for await (const chunk of bridge.askStream({ messages: [userMsg("q")] })) {
         chunks.push(chunk);
     }
-    assert.ok(chunks.some((c) => c.reasoningDelta === "先思考"), "missing reasoning delta");
-    assert.ok(chunks.some((c) => c.contentDelta === "再回答"), "missing content delta");
-    assert.ok(chunks.some((c) => c.finishReason === "stop"), "missing finishReason");
+    assert.ok(
+        chunks.some((c) => c.reasoningDelta === "先思考"),
+        "missing reasoning delta",
+    );
+    assert.ok(
+        chunks.some((c) => c.contentDelta === "再回答"),
+        "missing content delta",
+    );
+    assert.ok(
+        chunks.some((c) => c.finishReason === "stop"),
+        "missing finishReason",
+    );
 });
 
 test("上下文转换：system → systemPrompt、user 消息顺序保留、tools 传递", async () => {

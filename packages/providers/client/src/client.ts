@@ -214,11 +214,9 @@ export function createProviderClient(options: ProviderClientOptions): ProviderCl
                         return response;
                     } catch (error) {
                         if (timed.timedOut) {
-                            const err = new ProviderError(
-                                "timeout",
-                                `LLM request timed out after ${timeoutMs}ms`,
-                                { cause: error },
-                            );
+                            const err = new ProviderError("timeout", `LLM request timed out after ${timeoutMs}ms`, {
+                                cause: error,
+                            });
                             stats.errorCount += 1;
                             emit({ type: "error", error: err });
                             throw err;

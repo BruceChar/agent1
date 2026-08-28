@@ -1,5 +1,5 @@
 /// LLM Provider contract
- 
+
 export type ContentType = "text" | "image" | "audio" | "video" | "file";
 
 //! Tool
@@ -68,14 +68,7 @@ export interface ToolResultPart {
     result: ToolResult;
 }
 
-export type MessagePart =
-    | TextPart
-    | ImagePart
-    | AudioPart
-    | VideoPart
-    | FilePart
-    | ToolCallPart
-    | ToolResultPart;
+export type MessagePart = TextPart | ImagePart | AudioPart | VideoPart | FilePart | ToolCallPart | ToolResultPart;
 
 export type ContentPart = Exclude<MessagePart, ToolCallPart | ToolResultPart>;
 
@@ -154,7 +147,7 @@ export interface ProviderBalance {
 }
 
 /**
- * 
+ *
  */
 export interface LLMProvider {
     readonly id: string;
@@ -182,7 +175,6 @@ export type ProviderErrorCode =
     | "aborted"
     | "unknown";
 
-
 const RETRYABLE_CODES: ReadonlySet<ProviderErrorCode> = new Set([
     "rate_limit",
     "timeout",
@@ -195,11 +187,7 @@ export class ProviderError extends Error {
     readonly retryable: boolean;
     readonly cause?: unknown;
 
-    constructor(
-        code: ProviderErrorCode,
-        message: string,
-        options: { retryable?: boolean; cause?: unknown } = {},
-    ) {
+    constructor(code: ProviderErrorCode, message: string, options: { retryable?: boolean; cause?: unknown } = {}) {
         super(message);
         this.name = "ProviderError";
         this.code = code;
@@ -213,4 +201,3 @@ export class ProviderError extends Error {
 export interface ProviderErrorMapper {
     map(error: unknown, request: LLMRequest): ProviderError;
 }
-

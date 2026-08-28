@@ -1,7 +1,6 @@
 /// Agent runtime contract
 
 export interface CallMetadata {
-
     messageSources?: Array<"system" | "history" | "user" | "tool">;
     sessionId?: string;
     traceId?: string;

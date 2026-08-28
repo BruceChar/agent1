@@ -45,5 +45,8 @@ test("PreThink-Plan-Execute 完整流转：prethink → plan → act → observe
     assert.equal(result.stopReason, "complete");
     assert.equal(result.finalAnswer, "执行完成");
     // 计划两步 → prethink / plan / act / observe / act / observe
-    assert.deepEqual(result.steps.map((s) => s.phase), ["prethink", "plan", "act", "observe", "act", "observe"]);
+    assert.deepEqual(
+        result.steps.map((s) => s.phase),
+        ["prethink", "plan", "act", "observe", "act", "observe"],
+    );
 });

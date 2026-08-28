@@ -18,7 +18,15 @@
 import type { AgentRunResult, AgentSpec } from "./agent.ts";
 import type { AgentContext, ContextPolicy } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
-import type { LLMProvider, LLMResponse, LLMTokenUsage, AgentMessage, ToolCall, ToolSchema, ToolResult } from "./provider.ts";
+import type {
+    LLMProvider,
+    LLMResponse,
+    LLMTokenUsage,
+    AgentMessage,
+    ToolCall,
+    ToolSchema,
+    ToolResult,
+} from "./provider.ts";
 import type { CapabilityRegistry, Workspace } from "./capability.ts";
 import type { MessageBus } from "./bus.ts";
 import type { AgentLogger, Awaitable } from "./types.ts";
@@ -159,10 +167,7 @@ export interface AgentParadigm {
  * 终止状态（done / error）由引擎内部处理，不需要 handler。
  */
 export type AgentPhaseHandlers<S extends AgentState> = {
-    [P in S["phase"]]: (
-        state: Extract<S, { phase: P }>,
-        effects: EngineEffects,
-    ) => Promise<AgentOutput>;
+    [P in S["phase"]]: (state: Extract<S, { phase: P }>, effects: EngineEffects) => Promise<AgentOutput>;
 };
 
 /**
@@ -172,8 +177,5 @@ export type AgentPhaseHandlers<S extends AgentState> = {
  * 返回值为下一个状态（S 中的某个具体状态）；终止判断由引擎内部处理。
  */
 export type AgentStateTransition<S extends AgentState, R extends AgentState = S> = {
-    [P in S["phase"]]: (
-        current: Extract<S, { phase: P }>,
-        output: AgentOutput,
-    ) => R;
+    [P in S["phase"]]: (current: Extract<S, { phase: P }>, output: AgentOutput) => R;
 };

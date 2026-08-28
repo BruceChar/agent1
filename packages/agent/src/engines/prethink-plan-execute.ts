@@ -33,11 +33,7 @@ import {
 
 const PLAN_PROMPT = "请把当前任务拆解为不超过 8 步的执行计划，每行一步，只输出计划本身。";
 
-type PpeLive =
-    | AgentState<"prethink">
-    | AgentState<"plan">
-    | AgentState<"act">
-    | AgentState<"observe">;
+type PpeLive = AgentState<"prethink"> | AgentState<"plan"> | AgentState<"act"> | AgentState<"observe">;
 type PpeState = PpeLive | AgentState<"done"> | AgentState<"error">;
 
 function initialPpeState(spec: AgentSpec): PpeState {

@@ -1,12 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { createAgentRuntime } from "../agent-maker.ts";
-import {
-    createCapabilityRegistry,
-    createContext,
-    createMemory,
-    createMessageBus,
-} from "@agent-one/agent";
+import { createCapabilityRegistry, createContext, createMemory, createMessageBus } from "@agent-one/agent";
 import type { LLMProvider, LLMResponse, LLMStreamChunk } from "@agent-one/core";
 
 /** 第一轮给工具调用，第二轮给文本答案。 */
@@ -60,7 +55,10 @@ test("ReAct 完整流转：think(工具) → act → observe → think(答案) �
 
     assert.equal(result.stopReason, "complete");
     assert.equal(result.finalAnswer, "完成");
-    assert.deepEqual(result.steps.map((s) => s.phase), ["think", "act", "observe", "think"]);
+    assert.deepEqual(
+        result.steps.map((s) => s.phase),
+        ["think", "act", "observe", "think"],
+    );
     // 工具结果与最终答案都进了上下文
     const toolMsg = runtime.agent.context.messages.find((m) => m.role === "tool");
     assert.ok(toolMsg);

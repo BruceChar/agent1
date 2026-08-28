@@ -3,7 +3,7 @@ import type { Awaitable } from "./types.ts";
 export interface IMemoryChunk<T> {
     id: string;
     content: T;
-    timestamp: number // epoch ms
+    timestamp: number; // epoch ms
     keywords: string[];
     meta?: Record<string, unknown>;
 }
@@ -15,15 +15,13 @@ export interface IMemoryScope {
     userspace?: string;
 }
 
-export interface IMemoryQuery {
-
-}
+export interface IMemoryQuery {}
 export interface IMemory<T = string> {
     add(chunk: IMemoryChunk<T>): Promise<void>;
 
-    recall(): Promise<void>
+    recall(): Promise<void>;
 
-    clear(scope?: IMemoryScope): Promise<void>
+    clear(scope?: IMemoryScope): Promise<void>;
 }
 
 export type MemoryRecordType = "message" | "summary" | "fact";

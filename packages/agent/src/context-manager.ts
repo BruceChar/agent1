@@ -95,10 +95,7 @@ export function estimateTokens(messages: readonly AgentMessage[]): number {
 }
 
 /** 计算上下文统计（实现层：估算 token 并聚合角色分布）；maxTokens 传入窗口上限时附带使用率。 */
-export function computeContextStats(
-    messages: readonly AgentMessage[],
-    maxTokens?: number,
-): ContextStats {
+export function computeContextStats(messages: readonly AgentMessage[], maxTokens?: number): ContextStats {
     const tokenEstimate = estimateTokens(messages);
     const byRole: ContextStats["byRole"] = {};
     for (const message of messages) {
@@ -141,7 +138,9 @@ export function tailWindowPolicy(options?: { keepMessages?: number }): ContextPo
             const limit = maxTokens ?? stats.maxTokens;
             const overLimit = limit !== undefined && stats.tokenEstimate > limit;
             const overThreshold =
-                compressThreshold !== undefined && stats.usageRatio !== undefined && stats.usageRatio > compressThreshold;
+                compressThreshold !== undefined &&
+                stats.usageRatio !== undefined &&
+                stats.usageRatio > compressThreshold;
             const truncated = overLimit || overThreshold;
             if (!truncated || messages.length <= keep) {
                 return { messages, total: messages.length, truncated: false, tokenEstimate: stats.tokenEstimate };

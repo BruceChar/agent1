@@ -2,6 +2,6 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     // Recommended Options
-    "strict": true,
+    "strict": true
   }
 }

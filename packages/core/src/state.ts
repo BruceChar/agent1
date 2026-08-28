@@ -11,7 +11,7 @@
  */
 
 import type { MemoryRecord } from "./memory.ts";
-import type { LLMTokenUsage,ToolCall, ToolResult, AgentMessage  } from "./provider.ts";
+import type { LLMTokenUsage, ToolCall, ToolResult, AgentMessage } from "./provider.ts";
 
 /**
  * 阶段名。常见值列出便于自动补全，`(string & {})` 允许范式自定义

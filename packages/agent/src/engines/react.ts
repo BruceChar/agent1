@@ -19,14 +19,7 @@ import type {
     AgentStateTransition,
     ToolResult,
 } from "@agent-one/core";
-import {
-    TypeStateEngine,
-    assistantMessage,
-    nextLive,
-    terminalFor,
-    toMemoryRecords,
-    toolMessage,
-} from "./shared.ts";
+import { TypeStateEngine, assistantMessage, nextLive, terminalFor, toMemoryRecords, toolMessage } from "./shared.ts";
 
 type ReactLive = AgentState<"think"> | AgentState<"act"> | AgentState<"observe">;
 type ReactState = ReactLive | AgentState<"done"> | AgentState<"error">;

@@ -3,9 +3,7 @@ import { test } from "node:test";
 import { ProviderError } from "@agent-one/core";
 import { createDeepSeekClient } from "./deepseek.ts";
 
-const messages = [
-    { id: "m1", role: "user" as const, content: [{ type: "text" as const, text: "hi" }], createdAt: 0 },
-];
+const messages = [{ id: "m1", role: "user" as const, content: [{ type: "text" as const, text: "hi" }], createdAt: 0 }];
 
 test("ask rejects with auth ProviderError when apiKey is missing", async () => {
     const client = createDeepSeekClient({ apiKey: "" });

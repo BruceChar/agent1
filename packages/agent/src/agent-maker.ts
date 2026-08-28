@@ -256,11 +256,7 @@ class AgentImpl implements Agent {
         if (error) result.error = error;
 
         this.lifecycleState =
-            this.lifecycle === "terminated"
-                ? "terminated"
-                : this.lifecycle === "paused"
-                  ? "paused"
-                  : "idle";
+            this.lifecycle === "terminated" ? "terminated" : this.lifecycle === "paused" ? "paused" : "idle";
         this.emit({ type: "usage", usage: stats.usage });
         this.emit({ type: "finished", result });
         if (error) {
@@ -396,11 +392,7 @@ class AgentRuntimeImpl implements AgentRuntime {
         const snapshot = this.agent.context.snapshot();
         const context = createContext(this.agent.context.sessionId);
         context.restore(snapshot);
-        return new AgentRuntimeImpl(
-            this.agent.spec,
-            { ...this.deps, context },
-            { paradigm: this.paradigm },
-        );
+        return new AgentRuntimeImpl(this.agent.spec, { ...this.deps, context }, { paradigm: this.paradigm });
     }
 
     startRouting(): void {

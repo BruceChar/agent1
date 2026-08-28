@@ -12,13 +12,7 @@
 
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import type {
-    Awaitable,
-    Capability,
-    CapabilityRegistry,
-    InvokeResult,
-    ToolSchema,
-} from "@agent-one/core";
+import type { Awaitable, Capability, CapabilityRegistry, InvokeResult, ToolSchema } from "@agent-one/core";
 
 const execAsync = promisify(exec);
 
@@ -243,8 +237,7 @@ export function createCapabilityRegistry(capabilities: Capability[] = []): Capab
             }
             // 超时（可选）
             const run = () => capability.invoke(input, ctx);
-            const result =
-                ctx.timeoutMs !== undefined ? await withToolTimeout(ctx.timeoutMs, run) : await run();
+            const result = ctx.timeoutMs !== undefined ? await withToolTimeout(ctx.timeoutMs, run) : await run();
             return {
                 output: result.output,
                 ...(result.isError !== undefined ? { isError: result.isError } : {}),

@@ -197,7 +197,11 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
                     break;
                 }
                 case "user":
-                    piMessages.push({ role: "user", content: toPiUserContent(message.content), timestamp: message.createdAt });
+                    piMessages.push({
+                        role: "user",
+                        content: toPiUserContent(message.content),
+                        timestamp: message.createdAt,
+                    });
                     break;
                 case "assistant":
                     piMessages.push(toPiAssistant(message, model));
@@ -250,7 +254,12 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
                     content.push({ type: "text", text: part.text });
                     break;
                 case "tool-call":
-                    content.push({ type: "toolCall", id: part.call.id, name: part.call.name, arguments: part.call.arguments });
+                    content.push({
+                        type: "toolCall",
+                        id: part.call.id,
+                        name: part.call.name,
+                        arguments: part.call.arguments,
+                    });
                     break;
                 default:
                     break; // 回放消息只关心 text / tool-call
@@ -301,8 +310,7 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
 
     /** JSON Schema 子集（object/string/number/integer/boolean/array + properties/required/items）→ TypeBox。 */
     function toTypeBoxSchema(schema: Record<string, unknown>): TSchema {
-        const description =
-            typeof schema.description === "string" ? { description: schema.description } : {};
+        const description = typeof schema.description === "string" ? { description: schema.description } : {};
         switch (schema.type) {
             case "string":
                 return Type.String(description);
