@@ -20,12 +20,9 @@ importers:
       '@agent-one/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@agent-one/provider-client':
+      '@agent-one/providers':
         specifier: workspace:*
-        version: link:../../packages/providers/client
-      '@agent-one/provider-deepseek':
-        specifier: workspace:*
-        version: link:../../packages/providers/provider-deepseek
+        version: link:../../packages/providers
       commander:
         specifier: ^15.0.0
         version: 15.0.0
@@ -46,45 +43,11 @@ importers:
         specifier: ^26.1.2
         version: 26.1.2
 
-  packages/memo: {}
-
-  packages/providers/adapter-pi-ai:
+  packages/providers:
     dependencies:
       '@agent-one/core':
         specifier: workspace:*
-        version: link:../../core
-      '@earendil-works/pi-ai':
-        specifier: ^0.84.2
-        version: 0.84.2(ws@8.21.3)
-    devDependencies:
-      '@agent-one/provider-client':
-        specifier: workspace:*
-        version: link:../client
-      '@types/node':
-        specifier: ^26.1.2
-        version: 26.1.2
-
-  packages/providers/client:
-    dependencies:
-      '@agent-one/core':
-        specifier: workspace:*
-        version: link:../../core
-    devDependencies:
-      '@types/node':
-        specifier: ^26.1.2
-        version: 26.1.2
-
-  packages/providers/provider-deepseek:
-    dependencies:
-      '@agent-one/adapter-pi-ai':
-        specifier: workspace:*
-        version: link:../adapter-pi-ai
-      '@agent-one/core':
-        specifier: workspace:*
-        version: link:../../core
-      '@agent-one/provider-client':
-        specifier: workspace:*
-        version: link:../client
+        version: link:../core
       '@earendil-works/pi-ai':
         specifier: ^0.84.2
         version: 0.84.2(ws@8.21.3)
@@ -554,7 +517,7 @@ snapshots:
       '@aws-sdk/types': 3.974.4
       '@smithy/core': 3.33.0
       '@smithy/fetch-http-handler': 5.7.0
-      '@smithy/node-http-handler': 4.7.3
+      '@smithy/node-http-handler': 4.11.0
       '@smithy/types': 4.17.0
       tslib: 2.8.1
 

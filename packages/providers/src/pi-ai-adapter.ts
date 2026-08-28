@@ -47,7 +47,7 @@ export interface PiAiBridgeOptions {
 }
 
 /** 创建 pi-ai 桥接：返回实现 LLMProvider 契约的对象（工厂函数，无 class）。 */
-export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
+export function createPiProvider(options: PiAiBridgeOptions): LLMProvider {
     const providerId = options.providerId;
     const defaultModel = options.defaultModel ?? options.models.getModels(providerId)[0]?.id;
 
@@ -409,9 +409,10 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
 
     function toUsage(usage: PiUsage): LLMTokenUsage {
         return {
-            promptTokens: usage.input,
-            completionTokens: usage.output,
-            cacheTokens: usage.cacheRead + usage.cacheWrite,
+            inputTokens: usage.input,
+            outputTokens: usage.output,
+            cachedReadTokens: usage.cacheRead,
+            reasonTokens: usage.reasoning,
             totalTokens: usage.totalTokens,
         };
     }

@@ -5,8 +5,9 @@
  *   core      LLMProvider（契约）—— 只声明 ask / askStream / models / capabilities
  *   ↑ client  （本文件）—— 日志 / 事件 / 监测 + 重试 / 超时 / 错误映射；
  *             实现同一 LLMProvider 契约，对上层（引擎 / Agent）完全透明
- *   ↑ adapter —— 只做 SDK 协议映射（canonical Message ↔ 厂商格式），见 @agent-one/adapter-pi-ai
- *   ↑ provider —— 厂商具体化（模型表 / 思考参数 / 默认值），并组合出开箱即用的 client
+ *   ↑ adapter —— 只做 SDK 协议映射（canonical Message ↔ 厂商格式），见 ./pi-ai-adapter.ts
+ *   ↑ provider —— 厂商具体化（模型表 / 思考参数 / 默认值），并组合出开箱即用的 client，
+ *                 见 ./deepseek.ts（@agent-one/providers 单包内完成组装）
  *
  * 职责红线：
  *   - 只做横切关注点：日志、事件、监测、重试、超时、统一错误码；
@@ -24,7 +25,6 @@ import type {
     LLMStreamChunk,
     ProviderErrorMapper,
 } from "@agent-one/core";
-import type { AgentMessage, MessageRole } from "@agent-one/core";
 import { ProviderError } from "@agent-one/core";
 
 /* ------------------------- 错误映射（默认启发式） ------------------------- */

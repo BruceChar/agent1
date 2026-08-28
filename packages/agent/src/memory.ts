@@ -2,9 +2,9 @@
  * 记忆实现：内存版 AgentMemory（单进程 / 演示用途）。
  */
 
-import type { AgentMemory, MemoryQuery, MemoryRecord } from "@agent-one/core";
+import type { IMemory, MemoryQuery, MemoryRecord } from "@agent-one/core";
 
-export function createMemory(): AgentMemory {
+export function createMemory(): IMemory {
     const records = new Map<string, MemoryRecord>();
     return {
         kind: "in-memory",

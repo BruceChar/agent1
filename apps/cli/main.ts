@@ -22,12 +22,12 @@
  * 流式输出：assistant 文本逐字打印（订阅 AgentEvent 事件流）。
  */
 
-import { program } from "commander";
-import { emitKeypressEvents } from "node:readline";
-import readline from "node:readline/promises";
-import { stdin, stdout } from "node:process";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { stdin, stdout } from "node:process";
+import { emitKeypressEvents } from "node:readline";
+import readline from "node:readline/promises";
+import type { AgentRuntime } from "@agent-one/agent";
 import {
     bashTool,
     createAgentRuntime,
@@ -39,9 +39,6 @@ import {
     prethinkPlanExecuteParadigm,
     reactParadigm,
 } from "@agent-one/agent";
-import { createDeepSeekClient, DEEPSEEK_V4_FLASH, DEEPSEEK_V4_PRO } from "@agent-one/provider-deepseek";
-import type { ProviderClientEvent } from "@agent-one/provider-client";
-import type { AgentRuntime } from "@agent-one/agent";
 import type {
     AgentDependencies,
     AgentObserver,
@@ -50,6 +47,9 @@ import type {
     LLMProvider,
     Workspace,
 } from "@agent-one/core";
+import type { ProviderClientEvent } from "@agent-one/providers";
+import { createDeepSeekClient, createProviderClient, DEEPSEEK_V4_FLASH, DEEPSEEK_V4_PRO } from "@agent-one/providers";
+import { program } from "commander";
 
 program
     .name("agent-one")
@@ -98,9 +98,8 @@ const providerOptions: ProviderOption[] = [
         name: "DeepSeek V4 Flash",
         description: "通用 / 高并发，默认模型 deepseek-v4-flash",
         create: () =>
-            createDeepSeekClient({
-                name: "DeepSeek V4 Flash",
-                defaultModel: DEEPSEEK_V4_FLASH,
+            createProviderClient({
+                provider: createDeepSeekClient({ defaultModel: DEEPSEEK_V4_FLASH }),
                 maxRetries: 2,
                 onEvent: providerEventLogger,
             }),
@@ -109,9 +108,8 @@ const providerOptions: ProviderOption[] = [
         name: "DeepSeek V4 Pro",
         description: "深度推理 / Agent 场景，默认模型 deepseek-v4-pro",
         create: () =>
-            createDeepSeekClient({
-                name: "DeepSeek V4 Pro",
-                defaultModel: DEEPSEEK_V4_PRO,
+            createProviderClient({
+                provider: createDeepSeekClient({ defaultModel: DEEPSEEK_V4_PRO }),
                 maxRetries: 2,
                 onEvent: providerEventLogger,
             }),

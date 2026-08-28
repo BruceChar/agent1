@@ -132,9 +132,14 @@ export interface LLMRequest {
 
 // ---------- Response ----------
 export interface LLMTokenUsage {
-    promptTokens?: number;
-    completionTokens?: number;
-    cacheTokens?: number;
+    // input = cachedRead + cache miss
+    inputTokens?: number;
+    // including reasonTokens
+    outputTokens?: number;
+    cachedReadTokens?: number;
+    cachedWriteTokens?: number;
+    reasonTokens?: number;
+    // input + output
     totalTokens?: number;
 }
 

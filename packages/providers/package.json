@@ -1,14 +1,14 @@
 {
-  "name": "@agent-one/adapter-pi-ai",
+  "name": "@agent-one/providers",
   "version": "1.0.0",
-  "description": "pi-ai 桥接 adapter：@earendil-works/pi-ai ↔ LLMProvider 契约（唯一转换点）",
+  "description": "LLM providers：pi-ai 桥接 adapter（唯一转换点）+ Provider Client（观察者层）+ 厂商组装（DeepSeek）",
   "main": "index.js",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test src/pi-ai-adapter.test.ts"
+    "test": "node --experimental-strip-types --test src/pi-ai-adapter.test.ts src/deepseek.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -18,7 +18,6 @@
     "@earendil-works/pi-ai": "^0.84.2"
   },
   "devDependencies": {
-    "@agent-one/provider-client": "workspace:*",
     "@types/node": "^26.1.2"
   }
 }

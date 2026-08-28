@@ -2,7 +2,6 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { AgentMessage, LLMStreamChunk } from "@agent-one/core";
 import { ProviderError } from "@agent-one/core";
-import { createProviderClient } from "@agent-one/provider-client";
 import {
     createModels,
     fauxAssistantMessage,
@@ -11,7 +10,8 @@ import {
     fauxThinking,
     fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { createPiAiBridge } from "./pi-ai-adapter.ts";
+import { createProviderClient } from "./client.ts";
+import { createPiProvider } from "./pi-ai-adapter.ts";
 
 function userMsg(text: string): AgentMessage {
     return { id: `u-${text}`, role: "user", content: [{ type: "text", text }], createdAt: 0 };
@@ -27,7 +27,7 @@ function setupBridge(responses: unknown[]) {
     const models = createModels();
     models.setProvider(faux.provider);
     faux.setResponses(responses as never);
-    const bridge = createPiAiBridge({ models, providerId: "faux", defaultModel: "faux-model" });
+    const bridge = createPiProvider({ models, providerId: "faux", defaultModel: "faux-model" });
     return { bridge, faux };
 }
 

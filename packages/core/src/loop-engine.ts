@@ -63,7 +63,7 @@ export interface AgentObserver {
 export interface AgentDependencies {
     /**
      * 统一模型接入接口（LLMProvider）。重试 / 日志 / 错误映射 / 监测等横切关注点
-     * 由 client 层（@agent-one/provider-client，同样实现 LLMProvider）完成，引擎无感知。
+     * 由 client 层（@agent-one/providers 的 createProviderClient，同样实现 LLMProvider）完成，引擎无感知。
      */
     provider: LLMProvider;
     context: AgentContext;

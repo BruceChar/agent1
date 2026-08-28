@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { ProviderError } from "@agent-one/core";
+import { createProviderClient } from "./client.ts";
 import { createDeepSeekClient } from "./deepseek.ts";
 
 const messages = [{ id: "m1", role: "user" as const, content: [{ type: "text" as const, text: "hi" }], createdAt: 0 }];
@@ -33,10 +34,10 @@ test("ask fails fast on unknown model before network", async () => {
     );
 });
 
-test("client emits events and tracks stats on failure", async () => {
+test("client 包装：wiring 层包 createProviderClient 后事件与 stats 在失败路径上工作", async () => {
     const events: string[] = [];
-    const client = createDeepSeekClient({
-        apiKey: "",
+    const client = createProviderClient({
+        provider: createDeepSeekClient({ apiKey: "" }),
         onEvent: (event) => events.push(event.type),
     });
     await assert.rejects(() => client.ask({ messages }), ProviderError);

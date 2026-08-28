@@ -1,1 +1,25 @@
-{"name":"@biomejs/cli-darwin-arm64","version":"2.5.11","requiresBuild":false,"files":{"biome":{"checkedAt":1787914330738,"integrity":"sha512-/Y1clTBnj1Jrof3rdwpURxPewtshWaGzUktI5DP9RU7vdfuvlLIvWwnWjcY+TChihn9r8ePeuvRiNPLrWzH48Q==","mode":493,"size":60345872},"package.json":{"checkedAt":1787914330739,"integrity":"sha512-llnn/3eL3SJYa7hueXNMK6+4bt6Z57eSKAraxKFjAC60IUuUaLranRyiKfGVq6n68VeYm3LPNzZq1Vfwru4gqg==","mode":420,"size":375},"CHANGELOG.md":{"checkedAt":1787914330741,"integrity":"sha512-WGS7I8ra+8kiM1tb8/vtWOrO2bquSPN7u2QAHLP9cerkJgo1AzQQPcWafqx1fWZ75HX7MBXlw8u5RaByvZDDdA==","mode":420,"size":703}}}
+{
+  "name": "@biomejs/cli-darwin-arm64",
+  "version": "2.5.11",
+  "requiresBuild": false,
+  "files": {
+    "biome": {
+      "checkedAt": 1787914330738,
+      "integrity": "sha512-/Y1clTBnj1Jrof3rdwpURxPewtshWaGzUktI5DP9RU7vdfuvlLIvWwnWjcY+TChihn9r8ePeuvRiNPLrWzH48Q==",
+      "mode": 493,
+      "size": 60345872
+    },
+    "package.json": {
+      "checkedAt": 1787914330739,
+      "integrity": "sha512-llnn/3eL3SJYa7hueXNMK6+4bt6Z57eSKAraxKFjAC60IUuUaLranRyiKfGVq6n68VeYm3LPNzZq1Vfwru4gqg==",
+      "mode": 420,
+      "size": 375
+    },
+    "CHANGELOG.md": {
+      "checkedAt": 1787914330741,
+      "integrity": "sha512-WGS7I8ra+8kiM1tb8/vtWOrO2bquSPN7u2QAHLP9cerkJgo1AzQQPcWafqx1fWZ75HX7MBXlw8u5RaByvZDDdA==",
+      "mode": 420,
+      "size": 703
+    }
+  }
+}
