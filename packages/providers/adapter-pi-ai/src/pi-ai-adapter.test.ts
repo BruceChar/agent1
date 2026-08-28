@@ -1,5 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import type { AgentMessage, LLMStreamChunk } from "@agent-one/core";
+import { ProviderError } from "@agent-one/core";
+import { createProviderClient } from "@agent-one/provider-client";
 import {
     createModels,
     fauxAssistantMessage,
@@ -8,9 +11,6 @@ import {
     fauxThinking,
     fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { ProviderError } from "@agent-one/core";
-import type { AgentMessage, LLMStreamChunk } from "@agent-one/core";
-import { createProviderClient } from "@agent-one/provider-client";
 import { createPiAiBridge } from "./pi-ai-adapter.ts";
 
 function userMsg(text: string): AgentMessage {
@@ -68,6 +68,40 @@ test("askStream：thinking_delta → reasoningDelta、text_delta → contentDelt
         chunks.some((c) => c.finishReason === "stop"),
         "missing finishReason",
     );
+});
+
+test("askStream：toolcall_delta → index/argumentsDelta、toolcall_end → index/id/name", async () => {
+    const toolCall = fauxToolCall("get_time", { tz: "UTC" });
+    const { bridge } = setupBridge([fauxAssistantMessage(toolCall, { stopReason: "toolUse" })]);
+    const chunks: LLMStreamChunk[] = [];
+    for await (const chunk of bridge.askStream({ messages: [userMsg("time?")] })) {
+        chunks.push(chunk);
+    }
+    const deltas = chunks.map((c) => c.toolCallDelta).filter((d): d is NonNullable<typeof d> => d !== undefined);
+    assert.ok(deltas.length > 0, "missing toolCallDelta chunks");
+    // 增量块：index 稳定、argumentsDelta 为 JSON 片段，拼接后可还原完整参数
+    const argsJson = deltas.map((d) => d.argumentsDelta ?? "").join("");
+    assert.deepEqual(JSON.parse(argsJson), { tz: "UTC" });
+    // 收尾块：index / id / name 齐全
+    const end = deltas[deltas.length - 1];
+    assert.equal(end.index, 0);
+    assert.equal(end.id, toolCall.id);
+    assert.equal(end.name, "get_time");
+    assert.ok(
+        chunks.some((c) => c.finishReason === "tool_calls"),
+        "missing finishReason",
+    );
+});
+
+test("ask：parts 包含 text 与 reasoning 片段（契约约定优先字段）", async () => {
+    const { bridge } = setupBridge([fauxAssistantMessage([fauxThinking("推理"), fauxText("回答")])]);
+    const res = await bridge.ask({ messages: [userMsg("q")] });
+    assert.deepEqual(res.parts, [
+        { type: "reasoning", text: "推理" },
+        { type: "text", text: "回答" },
+    ]);
+    assert.equal(res.reasoning, "推理");
+    assert.equal(res.content, "回答");
 });
 
 test("上下文转换：system → systemPrompt、user 消息顺序保留、tools 传递", async () => {

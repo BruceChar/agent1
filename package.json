@@ -6,8 +6,8 @@
   "scripts": {
     "test": "pnpm -r test",
     "cli": "node --experimental-strip-types apps/cli/main.ts",
-    "format": "biome format --write .",
-    "format:check": "biome format .",
+    "fmt": "biome format --write .",
+    "fmt:check": "biome format .",
     "lint": "biome check --write .",
     "lint:check": "biome check ."
   },

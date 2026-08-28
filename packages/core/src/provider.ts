@@ -2,7 +2,7 @@
 
 export type ContentType = "text" | "image" | "audio" | "video" | "file";
 
-//! Tool
+// ---------- Tool ----------
 export interface ToolCall {
     id: string;
     name: string;
@@ -19,10 +19,10 @@ export interface ToolResult {
 export interface ToolSchema {
     name: string;
     description: string;
-    parameters?: Record<string, unknown>;
+    parameters?: Record<string, unknown>; // JSON Schema
 }
 
-//! Message
+// ---------- Message ----------
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
 export interface TextPart {
@@ -30,21 +30,18 @@ export interface TextPart {
     text: string;
 }
 
-/** 图片片段：data 为 data URI / URL / base64。 */
 export interface ImagePart {
     type: "image";
-    data: string;
+    data: string; // data URI / URL / base64
     mimeType?: string;
 }
 
-/** 音频片段：data 为 data URI / URL / base64。 */
 export interface AudioPart {
     type: "audio";
     data: string;
     mimeType?: string;
 }
 
-/** 视频片段：data 为 data URI / URL / base64。 */
 export interface VideoPart {
     type: "video";
     data: string;
@@ -68,25 +65,59 @@ export interface ToolResultPart {
     result: ToolResult;
 }
 
-export type MessagePart = TextPart | ImagePart | AudioPart | VideoPart | FilePart | ToolCallPart | ToolResultPart;
+export interface ReasoningPart {
+    type: "reasoning";
+    text: string;
+}
+
+export type MessagePart =
+    | TextPart
+    | ImagePart
+    | AudioPart
+    | VideoPart
+    | FilePart
+    | ToolCallPart
+    | ToolResultPart
+    | ReasoningPart;
 
 export type ContentPart = Exclude<MessagePart, ToolCallPart | ToolResultPart>;
 
-export type AgentAttachment = ContentPart;
-
-export interface AgentMessage {
+interface AgentMessageBase {
     id: string;
-    role: MessageRole;
-    content: MessagePart[];
-    /** 工具消息对应的工具名等显示信息。 */
-    name?: string;
     createdAt: number;
     metadata?: Record<string, unknown>;
 }
 
-/**
- * Request
- */
+export interface SystemMessage extends AgentMessageBase {
+    role: "system";
+    content: TextPart[];
+}
+
+export interface UserMessage extends AgentMessageBase {
+    role: "user";
+    content: ContentPart[]; // TextPart | ImagePart | ...
+}
+
+export interface AssistantMessage extends AgentMessageBase {
+    role: "assistant";
+    content: (TextPart | ReasoningPart | ToolCallPart)[];
+    name?: string;
+}
+
+export interface ToolMessage extends AgentMessageBase {
+    role: "tool";
+    content: ToolResultPart[];
+    name: string; // tool name
+}
+
+export type AgentMessage = SystemMessage | UserMessage | AssistantMessage | ToolMessage;
+
+// ---------- Request ----------
+export interface StructuredOutputRequest {
+    type: "json_object" | "json_schema";
+    schema?: Record<string, unknown>;
+}
+
 export interface LLMRequest {
     model?: string;
     messages: AgentMessage[];
@@ -94,10 +125,12 @@ export interface LLMRequest {
     tools?: ToolSchema[];
     stop?: string[];
     signal?: AbortSignal;
-    /**（thinking / response_format / tool_choice / maxTokens …）。 */
+    responseFormat?: StructuredOutputRequest;
+    /** 其他特定于提供商的参数。 */
     extra?: Record<string, unknown>;
 }
 
+// ---------- Response ----------
 export interface LLMTokenUsage {
     promptTokens?: number;
     completionTokens?: number;
@@ -105,30 +138,48 @@ export interface LLMTokenUsage {
     totalTokens?: number;
 }
 
-export type LLMFinishReason = "stop" | "tool_calls" | "length" | "content_filter" | "error";
+export type LLMFinishReason = "stop" | "tool_calls" | "length" | "content_filter";
 
 export interface LLMResponse {
     id: string;
     model: string;
     content: string | null;
+    /**
+     * 完整内容片段（包括推理片段）。如果不为空，则优先使用此字段。
+     */
+    parts?: ContentPart[];
+    /**
+     * 推理内容的快捷提取（对应 parts 中 type === "reasoning" 的文本）。
+     */
     reasoning?: string;
     toolCalls?: ToolCall[];
     usage?: LLMTokenUsage;
     finishReason: LLMFinishReason;
 }
 
+// ---------- Streaming ----------
+export interface ToolCallDelta {
+    index: number;
+    id?: string;
+    name?: string;
+    argumentsDelta?: string;
+}
+
 export interface LLMStreamChunk {
+    responseId?: string;
     contentDelta?: string;
     reasoningDelta?: string;
-    toolCallDelta?: Partial<ToolCall>;
+    toolCallDelta?: ToolCallDelta;
     finishReason?: LLMFinishReason;
     usage?: LLMTokenUsage;
 }
 
+// ---------- Provider ----------
 export interface ProviderCapabilities {
     supportsToolCalls: boolean;
     supportsStreaming: boolean;
     supportsStructuredOutput?: boolean;
+    supportsReasoning?: boolean;
     maxInputTokens?: number;
     maxOutputTokens?: number;
     inputTypes: ContentType[];
@@ -146,24 +197,22 @@ export interface ProviderBalance {
     currency: string;
 }
 
-/**
- *
- */
 export interface LLMProvider {
     readonly id: string;
     readonly name: string;
     readonly defaultModel?: string;
     readonly models: ProviderModel[];
+    /** 可选的错误映射器，用于将原生错误统一为 ProviderError。 */
+    readonly errorMapper?: ProviderErrorMapper;
 
     ask(request: LLMRequest): Promise<LLMResponse>;
-
     askStream(request: LLMRequest): AsyncIterable<LLMStreamChunk>;
 
     listModels?(): Promise<string[]>;
-
     getBalance?(): Promise<ProviderBalance>;
 }
 
+// ---------- Error ----------
 export type ProviderErrorCode =
     | "rate_limit"
     | "context_length_exceeded"

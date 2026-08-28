@@ -1,51 +1,39 @@
 /**
- * pi-ai 桥接 adapter：@earendil-works/pi-ai ↔ LLMProvider 契约（唯一转换点）。
- *
- * 分层（自下而上）：
- *   pi-ai（第三方）—— 协议实现 + 厂商目录（几十家，含 DeepSeek 模型表 / thinking 参数 /
- *     reasoning_content 回放等厂商知识，全部内置）
- *   ↑ bridge（本文件，@agent-one/adapter-pi-ai）—— 只做契约翻译：
- *       AgentMessage[] ↔ pi Context（含 TypeBox 工具 schema 转换）
- *       pi 流式事件 ↔ LLMStreamChunk（text_delta→contentDelta、thinking_delta→reasoningDelta、
- *       toolcall_*→toolCallDelta）
- *       pi usage ↔ LLMUsage；pi 错误（error 事件 / stopReason / ModelsError）→ ProviderError
- *   ↑ client（@agent-one/provider-client）—— 日志 / 事件 / 监测 + 重试 / 超时 / 错误映射
- *   ↑ provider（@agent-one/provider-deepseek）—— 厂商具体化 + 组装出开箱即用的 client
- *
- * 职责红线：不含任何横切面（重试 / 超时 / 日志 / 监测），不含业务状态；
- * 只做"pi-ai 的意见"→"我们的契约"的双向翻译。
  */
 
-import { ModelsError, Type } from "@earendil-works/pi-ai";
-import type {
-    Api,
-    AssistantMessage,
-    Context,
-    ImageContent,
-    Message,
-    Model,
-    Models,
-    ModelsApiStreamOptions,
-    TSchema,
-    TextContent,
-    Tool,
-    Usage as PiUsage,
-} from "@earendil-works/pi-ai";
-import { ProviderError } from "@agent-one/core";
 import type {
     AgentMessage,
+    ContentPart,
     ContentType,
     LLMFinishReason,
     LLMProvider,
     LLMRequest,
     LLMResponse,
     LLMStreamChunk,
-    LLMUsage,
+    LLMTokenUsage,
     MessagePart,
     ProviderModel,
     ToolCall,
+    ToolCallDelta,
     ToolSchema,
 } from "@agent-one/core";
+import { ProviderError } from "@agent-one/core";
+import type {
+    Api,
+    AssistantMessage,
+    AssistantMessageEventStream,
+    Context,
+    ImageContent,
+    Message,
+    Model,
+    Models,
+    ModelsApiStreamOptions,
+    Usage as PiUsage,
+    TextContent,
+    Tool,
+    TSchema,
+} from "@earendil-works/pi-ai";
+import { ModelsError, Type } from "@earendil-works/pi-ai";
 
 export interface PiAiBridgeOptions {
     /** 已注册目标厂商 provider 的 Models 集合（wiring 层负责 createModels + setProvider）。 */
@@ -69,9 +57,12 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
         capabilities: {
             supportsToolCalls: true, // pi-ai 目录只收录支持工具调用的模型
             supportsStreaming: true,
+            supportsReasoning: model.reasoning,
             maxInputTokens: model.contextWindow,
             maxOutputTokens: model.maxTokens,
             inputTypes: toContentTypes(model.input),
+            // LLM 模型输出文本；工具调用经响应 toolCalls 字段返回，不属于内容类型
+            outputTypes: ["text"],
         },
     }));
 
@@ -80,6 +71,12 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
         name: options.models.getProvider(providerId)?.name ?? providerId,
         ...(defaultModel !== undefined ? { defaultModel } : {}),
         models: providerModels,
+        // 原生错误统一为 ProviderError（与 ask / askStream 内部转换同源）
+        errorMapper: {
+            map(error: unknown): ProviderError {
+                return toProviderErrorFromUnknown(error);
+            },
+        },
 
         async ask(request): Promise<LLMResponse> {
             const model = resolveModel(request);
@@ -101,7 +98,7 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
         async *askStream(request): AsyncIterable<LLMStreamChunk> {
             const model = resolveModel(request);
             const context = toPiContext(request.messages, request.tools ?? [], model);
-            let stream;
+            let stream: AssistantMessageEventStream;
             try {
                 stream = options.models.stream(model, context, toPiOptions(request));
             } catch (error) {
@@ -117,23 +114,34 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
                             yield { reasoningDelta: event.delta };
                             break;
                         case "toolcall_delta": {
+                            // pi-ai 的 delta 是参数的 JSON 片段（与 OpenAI arguments 增量同构）
+                            const toolCallDelta: ToolCallDelta = {
+                                index: event.contentIndex,
+                                argumentsDelta: event.delta,
+                            };
                             const block = event.partial.content[event.contentIndex];
                             if (block?.type === "toolCall") {
-                                yield {
-                                    toolCallDelta: {
-                                        id: block.id,
-                                        name: block.name,
-                                        arguments: block.arguments,
-                                    },
-                                };
+                                toolCallDelta.id = block.id;
+                                toolCallDelta.name = block.name;
                             }
+                            yield { toolCallDelta };
                             break;
                         }
                         case "toolcall_end":
-                            yield { toolCallDelta: event.toolCall };
+                            // 完整参数已随 argumentsDelta 增量流出；此处补全 id/name 收尾
+                            yield {
+                                toolCallDelta: {
+                                    index: event.contentIndex,
+                                    id: event.toolCall.id,
+                                    name: event.toolCall.name,
+                                },
+                            };
                             break;
                         case "done": {
                             const chunk: LLMStreamChunk = {};
+                            if (event.message.responseId) {
+                                chunk.responseId = event.message.responseId;
+                            }
                             if (event.reason) {
                                 chunk.finishReason = toFinishReason(event.reason);
                             }
@@ -368,12 +376,25 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
             .filter((block) => block.type === "toolCall")
             .map((block) => ({ id: block.id, name: block.name, arguments: block.arguments }));
 
+        // 完整内容片段（含推理）：契约约定 parts 非空时优先使用
+        const parts: ContentPart[] = [];
+        for (const block of message.content) {
+            if (block.type === "text") {
+                parts.push({ type: "text", text: block.text });
+            } else if (block.type === "thinking") {
+                parts.push({ type: "reasoning", text: block.thinking });
+            }
+        }
+
         const response: LLMResponse = {
             id: message.responseId ?? `pi-${message.timestamp}`,
             model: message.model || modelId,
             content: text.length > 0 ? text : null,
             finishReason: toFinishReason(message.stopReason),
         };
+        if (parts.length > 0) {
+            response.parts = parts;
+        }
         if (toolCalls.length > 0) {
             response.toolCalls = toolCalls;
         }
@@ -386,7 +407,7 @@ export function createPiAiBridge(options: PiAiBridgeOptions): LLMProvider {
         return response;
     }
 
-    function toUsage(usage: PiUsage): LLMUsage {
+    function toUsage(usage: PiUsage): LLMTokenUsage {
         return {
             promptTokens: usage.input,
             completionTokens: usage.output,
@@ -468,8 +489,6 @@ function toFinishReason(reason: AssistantMessage["stopReason"]): LLMFinishReason
             return "length";
         case "toolUse":
             return "tool_calls";
-        case "error":
-            return "error";
         default:
             return "stop";
     }
