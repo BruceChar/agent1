@@ -5,9 +5,16 @@
   "main": "index.js",
   "scripts": {
     "test": "pnpm -r test",
-    "cli": "node --experimental-strip-types apps/cli/main.ts"
+    "cli": "node --experimental-strip-types apps/cli/main.ts",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "biome check --write .",
+    "lint:check": "biome check ."
   },
   "keywords": [],
   "author": "",
-  "license": "ISC"
+  "license": "ISC",
+  "devDependencies": {
+    "@biomejs/biome": "^2.5.11"
+  }
 }
