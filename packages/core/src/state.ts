@@ -10,10 +10,8 @@
  *     （type-state 风格：红灯 / 绿灯 / 黄灯是不同的状态类型）
  */
 
-import type { AgentMessage } from "./message.ts";
 import type { MemoryRecord } from "./memory.ts";
-import type { LLMUsage } from "./provider.ts";
-import type { ToolCall, ToolResult } from "./tool.ts";
+import type { LLMTokenUsage,ToolCall, ToolResult, AgentMessage  } from "./provider.ts";
 
 /**
  * 阶段名。常见值列出便于自动补全，`(string & {})` 允许范式自定义
@@ -49,7 +47,7 @@ export interface ExecutionStats {
     /** 工具执行失败次数。 */
     toolErrors: number;
     /** 累计 token 用量（跨步求和）。 */
-    usage: LLMUsage;
+    usage: LLMTokenUsage;
     /** 开始时间戳（ms）。 */
     startedAt: number;
     /** 结束时间戳（ms）。 */
@@ -74,7 +72,7 @@ export interface AgentOutput {
         reason: AgentStopReason;
     };
     /** 本步 LLM 调用用量（运行时累加为整轮会话用量）。 */
-    usage?: LLMUsage;
+    usage?: LLMTokenUsage;
     metadata?: Record<string, unknown>;
 }
 

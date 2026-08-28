@@ -18,9 +18,7 @@
 import type { AgentRunResult, AgentSpec } from "./agent.ts";
 import type { AgentContext, ContextPolicy } from "./context.ts";
 import type { AgentMemory } from "./memory.ts";
-import type { AgentMessage } from "./message.ts";
-import type { LLMProvider, LLMResponse, LLMUsage } from "./provider.ts";
-import type { ToolCall, ToolResult, ToolSchema } from "./tool.ts";
+import type { LLMProvider, LLMResponse, LLMTokenUsage, AgentMessage, ToolCall, ToolSchema, ToolResult } from "./provider.ts";
 import type { CapabilityRegistry, Workspace } from "./capability.ts";
 import type { MessageBus } from "./bus.ts";
 import type { AgentLogger, Awaitable } from "./types.ts";
@@ -42,7 +40,7 @@ export type AgentEvent =
     /** 每步完成（状态流转 + 本步产物）。 */
     | { type: "step"; step: AgentStep }
     /** 累计 token 用量更新。 */
-    | { type: "usage"; usage: LLMUsage }
+    | { type: "usage"; usage: LLMTokenUsage }
     /** 整轮执行结束。 */
     | { type: "finished"; result: AgentRunResult }
     /** 执行出错（run 结果 error 非空时发出）。 */
