@@ -48,7 +48,7 @@ import type {
     Workspace,
 } from "@agent-one/core";
 import type { ProviderClientEvent } from "@agent-one/providers";
-import { createDeepSeekClient, createProviderClient, DEEPSEEK_V4_FLASH, DEEPSEEK_V4_PRO } from "@agent-one/providers";
+import { createDeepSeekClient, DEEPSEEK_V4_FLASH, DEEPSEEK_V4_PRO } from "@agent-one/providers";
 import { program } from "commander";
 
 program
@@ -97,22 +97,22 @@ const providerOptions: ProviderOption[] = [
     {
         name: "DeepSeek V4 Flash",
         description: "通用 / 高并发，默认模型 deepseek-v4-flash",
-        create: () =>
-            createProviderClient({
-                provider: createDeepSeekClient({ defaultModel: DEEPSEEK_V4_FLASH }),
-                maxRetries: 2,
-                onEvent: providerEventLogger,
-            }),
+        create: () => createDeepSeekClient({ defaultModel: DEEPSEEK_V4_FLASH }),
+        // createProviderClient({
+        //     provider: createDeepSeekClient({ defaultModel: DEEPSEEK_V4_FLASH }),
+        //     maxRetries: 2,
+        //     onEvent: providerEventLogger,
+        // }),
     },
     {
         name: "DeepSeek V4 Pro",
         description: "深度推理 / Agent 场景，默认模型 deepseek-v4-pro",
-        create: () =>
-            createProviderClient({
-                provider: createDeepSeekClient({ defaultModel: DEEPSEEK_V4_PRO }),
-                maxRetries: 2,
-                onEvent: providerEventLogger,
-            }),
+        create: () => createDeepSeekClient({ defaultModel: DEEPSEEK_V4_PRO }),
+        // createProviderClient({
+        //     provider: createDeepSeekClient({ defaultModel: DEEPSEEK_V4_PRO }),
+        //     maxRetries: 2,
+        //     onEvent: providerEventLogger,
+        // }),
     },
 ];
 
