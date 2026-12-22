@@ -54,7 +54,7 @@ ACP 进程需要自行配置好认证。恢复旧会话需要使用原来的 Age
 | [src/main.rs](src/main.rs) | CLI、适配器注册、macOS Tao/Wry 窗口 |
 | [ui/](ui/) | 打包进二进制的 HTML、CSS 和原生 JavaScript |
 
-扩展协议请看 [适配器契约](docs/adapters.md)。此前的 TypeScript 工程保存在 `legacy/typescript/`，不参与 Cargo 构建。原来的 LLM Runtime、AHF 和 Client 文档是历史设计资料。当前版本把模型调用和工具执行交给外部编程 Agent，旧的 DeepSeek CLI、ReAct 和规划引擎未移植。
+扩展协议请看 [适配器契约](docs/adapters.md)。当前版本把模型调用和工具执行交给外部编程 Agent。旧 TypeScript 工程可从 Git 历史查看，原来的 LLM Runtime、AHF 和 Client 文档仅作历史设计参考。
 
 ```sh
 cargo fmt --all -- --check
