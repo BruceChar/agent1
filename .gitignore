@@ -1,2 +1,7 @@
 node_modules/
 **/node_modules/
+/target/
+/.agent-one/
+/.pnpm-store/
+.DS_Store
+/output/playwright/

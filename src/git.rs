@@ -1,0 +1,206 @@
+use std::{path::Path, process::Stdio, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+
+#[derive(Serialize)]
+pub struct Changes {
+    branch: String,
+    files: Vec<Change>,
+}
+
+#[derive(Serialize)]
+struct Change {
+    path: String,
+    status: String,
+}
+
+async fn git(root: &Path, args: &[&str], no_index: bool) -> Result<String> {
+    let mut child = Command::new("git")
+        .current_dir(root)
+        .args([
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "--literal-pathspecs",
+        ])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("无法启动 Git")?;
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut stdout = child.stdout.take().unwrap().take(2_000_001);
+    let mut stderr = child.stderr.take().unwrap().take(65536);
+    let status = timeout(Duration::from_secs(20), async {
+        let (_, _, status) = tokio::try_join!(
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err),
+            child.wait()
+        )?;
+        Ok::<_, std::io::Error>(status)
+    })
+    .await
+    .context("Git 操作超时或输出过大")??;
+    ensure!(out.len() <= 2_000_000, "Git 输出超过 2 MB，请在本地查看");
+    if !(status.success() || no_index && status.code() == Some(1)) {
+        bail!("{}", String::from_utf8_lossy(&err).trim());
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+pub async fn changes(root: &Path) -> Result<Changes> {
+    let prefix = git(root, &["rev-parse", "--show-prefix"], false).await?;
+    let status = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=all",
+            "-z",
+            "--",
+            ".",
+        ],
+        false,
+    )
+    .await?;
+    let branch = match git(root, &["symbolic-ref", "--short", "HEAD"], false).await {
+        Ok(name) => name,
+        Err(_) => git(root, &["rev-parse", "--short", "HEAD"], false).await?,
+    };
+    let files = status
+        .split_terminator('\0')
+        .filter_map(|s| {
+            let path = s.get(3..)?.strip_prefix(prefix.trim_end_matches('\n'))?;
+            Some(Change {
+                path: path.into(),
+                status: s[..2].trim().into(),
+            })
+        })
+        .collect();
+    Ok(Changes {
+        branch: branch.trim().into(),
+        files,
+    })
+}
+
+pub async fn diff(root: &Path, path: &str) -> Result<String> {
+    let changes = changes(root).await?;
+    let change = changes
+        .files
+        .iter()
+        .find(|f| f.path == path)
+        .context("文件不在当前项目的变更列表中")?;
+    let mut args = vec!["diff", "--no-color", "--no-textconv", "--no-ext-diff"];
+    let local = format!("./{path}");
+    if change.status == "??" {
+        args.extend(["--no-index", "--", "/dev/null", &local]);
+        return git(root, &args, true).await;
+    }
+    if git(root, &["rev-parse", "--verify", "HEAD"], false)
+        .await
+        .is_ok()
+    {
+        args.extend(["HEAD", "--", &local]);
+        git(root, &args, false).await
+    } else {
+        let staged = git(
+            root,
+            &[
+                "diff",
+                "--cached",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--",
+                &local,
+            ],
+            false,
+        )
+        .await?;
+        args.extend(["--", &local]);
+        Ok(staged + &git(root, &args, false).await?)
+    }
+}
+
+pub async fn worktree(root: &Path, target: &Path, branch: &str) -> Result<()> {
+    ensure!(
+        !branch.is_empty() && branch.len() <= 100 && !branch.starts_with('-'),
+        "请输入有效分支名"
+    );
+    git(root, &["check-ref-format", "--branch", branch], false).await?;
+    let target = target.to_str().context("无效的工作树路径")?;
+    git(
+        root,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            "--",
+            target,
+            "HEAD",
+        ],
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn diff_is_scoped_and_worktree_uses_head() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path().join("repo");
+        let src = repo.join("src");
+        fs::create_dir_all(&src)?;
+        git(&repo, &["init", "-b", "main"], false).await?;
+        let file = src.join("a [1].rs");
+        fs::write(&file, "before\n")?;
+        git(&repo, &["add", "."], false).await?;
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-m",
+                "fixture",
+            ],
+            false,
+        )
+        .await?;
+        fs::write(&file, "after\n")?;
+        fs::write(repo.join("outside"), "private\n")?;
+        fs::write(src.join("新文件"), "untracked\n")?;
+        let status = changes(&src).await?;
+        assert_eq!(status.files.len(), 2);
+        assert_eq!(status.branch, "main");
+        assert!(diff(&src, "../outside").await.is_err());
+        assert!(diff(&src, "a [1].rs").await?.contains("+after"));
+        assert!(diff(&src, "新文件").await?.contains("+untracked"));
+        let target = tmp.path().join("worktrees/isolated");
+        assert!(worktree(&repo, &target, "--force").await.is_err());
+        worktree(&repo, &target, "test/branch").await?;
+        assert_eq!(fs::read_to_string(target.join("src/a [1].rs"))?, "before\n");
+        assert_eq!(changes(&target).await?.branch, "test/branch");
+        Ok(())
+    }
+}

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent One</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-brand" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#6355d9"/><path d="M7 22 14.5 8h4L26 22h-5l-4.5-9L12 22z" fill="white"/><path d="M15 22h4l-2-4z" fill="#d4ceff"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 9h18"/></symbol>
+    <symbol id="icon-add-folder" viewBox="0 0 24 24"><path d="M20 10V8a1 1 0 0 0-1-1h-7l-2-3H4a1 1 0 0 0-1 1v13a2 2 0 0 0 2 2h6m6-7v8m-4-4h8"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-archive" viewBox="0 0 24 24"><path d="M3 4h18v4H3zM5 8v12h14V8m-9 5h4"/></symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M20 14a4 4 0 0 1-4 4H9l-5 3v-5a5 5 0 0 1-1-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z"/></symbol>
+    <symbol id="icon-branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="17" cy="6" r="2.5"/><path d="M6 4v11c0-5 11-1 11-6.5"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 4v6h-6m6 0a8 8 0 1 0-1 6"/></symbol>
+    <symbol id="icon-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+    <symbol id="icon-box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></symbol>
+    <symbol id="icon-diff" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H5V3zm8 0v5h5m-11 3h5m-2.5-2.5v5M8 17h5"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m8 0h6"/></symbol>
+    <symbol id="icon-send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6q0 5-8 9-8-4-8-9V6zM9 11l2 2 4-4"/></symbol>
+  </svg>
+  <aside id="sidebar">
+    <div class="brand"><svg><use href="#icon-brand"/></svg>Agent One</div>
+    <button id="new" class="primary"><svg><use href="#icon-plus"/></svg>新建会话<kbd>⌘ N</kbd></button>
+    <label class="search"><svg><use href="#icon-search"/></svg><input id="filter" placeholder="搜索会话" type="search" aria-label="搜索会话"></label>
+    <div class="caption">项目<button class="icon" id="add" title="打开项目"><svg><use href="#icon-add-folder"/></svg></button></div>
+    <nav id="projects"></nav>
+    <button class="plain" id="archives"><svg><use href="#icon-archive"/></svg>已归档<span id="archive-count"></span></button>
+    <div class="connection"><i class="dot"></i><span id="status">正在连接</span><span class="muted">本地</span></div>
+  </aside>
+  <main>
+    <header>
+      <button class="icon" id="left" title="切换项目列表"><svg><use href="#icon-panel"/></svg></button>
+      <strong id="project"></strong><span class="divider">/</span><span id="title">新会话</span>
+      <button class="icon" id="archive-button" title="归档会话" hidden><svg><use href="#icon-archive"/></svg></button>
+      <button class="icon" id="right" title="切换变更面板"><svg><use href="#icon-panel"/></svg></button>
+    </header>
+    <div id="workspace" class="empty">
+      <section id="history" aria-label="会话消息"></section>
+      <div id="intro">
+        <svg class="stack" viewBox="0 0 180 104" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="face" x2=".85" y2="1"><stop stop-color="#afa6ff"/><stop offset="1" stop-color="#6e5cdb"/></linearGradient>
+            <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r=".85" fill="#cbc6ef"/></pattern>
+          </defs>
+          <rect x="0" y="0" width="180" height="104" fill="url(#dots)"/>
+          <g stroke-linejoin="round">
+            <path d="M47 65 90 42 133 65 90 89Z" fill="#f0edff" stroke="#cdc5fa"/>
+            <path d="M47 53 90 30 133 53 90 77Z" fill="#ddd8ff" stroke="#aea3f8"/>
+            <path d="M47 39 90 17 133 39V45L90 69 47 45Z" fill="#6553cd"/>
+            <path d="M47 39 90 16 133 39 90 63Z" fill="url(#face)" stroke="#8374ee"/>
+            <path d="m78 35 13 2-4 7m5 3 10-5" stroke="white" stroke-width="3" stroke-linecap="round"/>
+          </g>
+        </svg>
+        <h1 id="welcome">开始新会话</h1>
+        <button id="open-first" class="primary" hidden>打开项目</button>
+        <div class="location"><svg><use href="#icon-folder"/></svg><span id="path"></span></div>
+      </div>
+      <div id="compose-area">
+        <div id="composer">
+          <textarea rows="3" id="prompt" placeholder="描述任务，或询问项目中的代码…" aria-label="任务"></textarea>
+          <div class="bar">
+            <label class="select"><svg><use href="#icon-terminal"/></svg><select id="agent" aria-label="Agent"></select><svg><use href="#icon-down"/></svg></label>
+            <button id="model" class="plain"><svg><use href="#icon-box"/></svg><span>默认模型</span><svg><use href="#icon-down"/></svg></button>
+            <button id="submit" title="发送 (Enter)" disabled><svg><use href="#icon-send"/></svg></button>
+          </div>
+        </div>
+        <div id="presets">
+          <button data-task="梳理这个项目的目录结构、核心模块和启动方式，先只读分析。"><svg><use href="#icon-box"/></svg>了解项目</button>
+          <button data-task="审查当前 Git 变更，按严重程度列出潜在问题，标明文件和行号。"><svg><use href="#icon-diff"/></svg>审查变更</button>
+          <button data-task="找到这个项目的测试命令并运行，汇总结果和失败原因。"><svg><use href="#icon-check"/></svg>运行测试</button>
+        </div>
+        <div id="access"></div>
+      </div>
+    </div>
+  </main>
+  <aside id="inspector">
+    <header><svg><use href="#icon-diff"/></svg>变更<span id="count">0</span><button class="icon" id="refresh" title="刷新变更"><svg><use href="#icon-refresh"/></svg></button><button class="icon" id="close-right" title="收起变更面板"><svg><use href="#icon-close"/></svg></button></header>
+    <div class="branch"><svg><use href="#icon-branch"/></svg><span id="branch">读取中</span></div>
+    <div id="files"></div>
+    <button class="worktree" id="worktree"><svg><use href="#icon-plus"/></svg>新建工作树</button>
+  </aside>
+  <dialog id="modal">
+    <div class="dialog-head"><strong id="dialog-title"></strong><button class="icon" id="dismiss" title="关闭"><svg><use href="#icon-close"/></svg></button></div>
+    <div id="dialog-body"></div>
+    <div id="dialog-error" role="alert"></div>
+  </dialog>
+  <div id="toast" role="alert" hidden></div>
+</body>
+</html>
