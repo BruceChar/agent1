@@ -443,7 +443,7 @@ impl Desk {
         ));
         let side = col()
             .h_full()
-            .w(px(312.))
+            .w(px(PANEL_WIDTH))
             .flex_none()
             .text_size(px(13.))
             .border_l_1()

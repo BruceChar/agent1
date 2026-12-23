@@ -340,6 +340,7 @@ fn use_composer_and_model_panel_by_mouse() -> Result<()> {
         )
     });
     click(&mut ui, "inference-trigger");
+    click(&mut ui, "provider-settings");
     let provider = ui.debug_bounds("section-模型提供商").unwrap();
     let model = ui.debug_bounds("section-模型").unwrap();
     let effort = ui.debug_bounds("section-推理等级").unwrap();
@@ -371,6 +372,7 @@ fn use_composer_and_model_panel_by_mouse() -> Result<()> {
             "reopen after apply"
         )
     });
+    click(&mut ui, "provider-settings");
     click(&mut ui, "section-推理等级");
     click(&mut ui, "level-0");
     ui.update(|_, cx| {
@@ -463,6 +465,57 @@ fn with_session(
     check(&mut ui, desk);
     app.quit();
     Ok(())
+}
+
+#[test]
+fn separate_pickers_save_to_the_current_session_and_preserve_the_draft() -> Result<()> {
+    with_answer("已完成", |ui, desk| {
+        ui.update(|w, app| {
+            desk.update(app, |d, cx| {
+                d.catalog.active.data.options = vec![
+                    ModelOption {
+                        id: "primary".into(),
+                        name: "Primary".into(),
+                        efforts: vec!["low".into(), "xhigh".into()],
+                        default_effort: Some("low".into()),
+                        is_default: true,
+                    },
+                    ModelOption {
+                        id: "lite".into(),
+                        name: "Lite".into(),
+                        efforts: vec!["medium".into()],
+                        default_effort: Some("medium".into()),
+                        ..Default::default()
+                    },
+                ];
+                d.composer.update(cx, |v, cx| v.set_value("草稿", w, cx));
+                cx.notify();
+            });
+            w.draw(app).clear();
+        });
+        let model = ui.debug_bounds("inference-trigger").unwrap();
+        let effort = ui.debug_bounds("effort-trigger").unwrap();
+        assert!(model.right() <= effort.left());
+        assert_eq!(model.center().y, effort.center().y);
+        click(ui, "effort-trigger");
+        click(ui, "level-1");
+        ui.update(|_, cx| {
+            let d = desk.read(cx);
+            assert!(d.pending_choice.is_none());
+            assert_eq!(d.selection().model, "primary");
+            assert_eq!(d.selection().effort.as_deref(), Some("xhigh"));
+        });
+        click(ui, "inference-trigger");
+        click(ui, "model-1");
+        ui.update(|_, cx| {
+            let d = desk.read(cx);
+            assert!(d.pending_choice.is_none());
+            assert_eq!(d.selection().model, "lite");
+            assert_eq!(d.selection().effort.as_deref(), Some("medium"));
+            assert!(d.host.settings().unwrap().chat_choice.is_none());
+            assert_eq!(d.composer.read(cx).value().as_ref(), "草稿");
+        });
+    })
 }
 
 #[test]

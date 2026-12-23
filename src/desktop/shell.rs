@@ -110,7 +110,7 @@ fn age(updated: i64, now: i64) -> String {
 
 impl Desk {
     pub(super) fn rail(&self, view: Pixels, panel: bool) -> Option<Pixels> {
-        let space = view - if panel { px(312.) } else { px(0.) };
+        let space = view - if panel { px(PANEL_WIDTH) } else { px(0.) };
         (self.sidebar && space >= px(714.)).then(|| self.nav.width.min(space - px(488.)))
     }
 
