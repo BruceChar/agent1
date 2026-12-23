@@ -46,6 +46,9 @@ impl Desk {
         .detach();
     }
     fn open_diff(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.vcs.pending {
+            return;
+        }
         let root = self.state.root.clone();
         let request = id();
         self.vcs.request = request.clone();
@@ -104,14 +107,7 @@ impl Desk {
                 s.vcs.pending = false;
                 match result {
                     Ok(Ok(path)) => {
-                        s.stash_draft(cx);
-                        s.state.root = path;
-                        s.state.model.writable = s.state.model.engine == Engine::Acp;
-                        s.current = None;
-                        s.explorer = Explorer::new(&s.state.root);
-                        s.vcs = Default::default();
-                        s.restore_draft(w, cx);
-                        s.save();
+                        s.switch_root(path, w, cx);
                         s.notice = "已进入独立工作树，原目录中的未提交修改留在原处。".into();
                     }
                     Ok(Err(e)) => s.vcs.notice = e.to_string(),
@@ -280,6 +276,33 @@ impl Explorer {
     }
 }
 impl Desk {
+    pub(super) fn switch_root(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        let result = self
+            .host
+            .add_project(&path)
+            .and_then(|id| self.host.project_path(&id));
+        match result {
+            Err(e) => self.notice = e.to_string(),
+            Ok(path) => {
+                self.projects = None;
+                if self.state.root == path {
+                    self.go(Page::Chat);
+                    return;
+                }
+                self.stash_draft(cx);
+                self.state.root = path;
+                self.current = None;
+                self.show_archived = false;
+                self.explorer = Explorer::new(&self.state.root);
+                self.vcs = Default::default();
+                self.go(Page::Chat);
+                self.state.model.writable = self.state.model.engine == Engine::Acp;
+                self.restore_draft(w, cx);
+                self.notice = "已切换工作区。新建的 Codex 和 DeepSeek 会话默认只读。".into();
+                self.save();
+            }
+        }
+    }
     pub(super) fn choose_root(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             self.notice = "请在当前运行结束后切换目录".into();
@@ -296,22 +319,7 @@ impl Desk {
             let _ = weak.update_in(cx, |s, w, cx| {
                 match picked {
                     Ok(Ok(Some(paths))) if !paths.is_empty() && s.busy.is_none() => {
-                        let path = paths[0].clone();
-                        if path.is_absolute() && path.is_dir() && path != s.state.root {
-                            s.stash_draft(cx);
-                            let Ok(project) = s.host.add_project(&path) else {
-                                s.notice = "无法添加目录".into();
-                                return;
-                            };
-                            s.state.root = s.host.project_path(&project).unwrap_or(path);
-                            s.current = None;
-                            s.explorer = Explorer::new(&s.state.root);
-                            s.go(Page::Chat);
-                            s.state.model.writable = s.state.model.engine == Engine::Acp;
-                            s.restore_draft(w, cx);
-                            s.notice = "已切换工作区，命令行引擎已切换为只读。".into();
-                            s.save();
-                        }
+                        s.switch_root(paths[0].clone(), w, cx);
                     }
                     Ok(Err(e)) => s.notice = e.to_string(),
                     _ => {}

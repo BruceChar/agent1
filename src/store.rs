@@ -51,6 +51,14 @@ impl Store {
         Ok(Self(db))
     }
 
+    pub fn projects(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT path FROM projects ORDER BY rowid DESC")?;
+        Ok(stmt
+            .query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
     pub fn latest_project(&self) -> Result<Option<String>> {
         Ok(self.0.query_row(
             "SELECT id FROM projects ORDER BY (SELECT max(updated) FROM sessions WHERE project=projects.id) DESC, rowid DESC LIMIT 1",

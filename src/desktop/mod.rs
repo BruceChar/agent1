@@ -93,6 +93,7 @@ struct Desk {
     revision: u64,
     order: Vec<usize>,
     show_archived: bool,
+    projects: Option<Vec<PathBuf>>,
     vcs: explorer::Vcs,
     view: Page,
     bot: usize,
@@ -235,6 +236,7 @@ impl Desk {
             order: vec![],
             revision: 0,
             show_archived: false,
+            projects: None,
             vcs: Default::default(),
             state,
 
@@ -260,6 +262,7 @@ impl Desk {
         }
     }
     fn go(&mut self, p: Page) {
+        self.projects = None;
         self.view = p;
         self.form = None;
         self.pick = false;
@@ -292,6 +295,9 @@ impl Desk {
     }
     fn open(&mut self, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.stash_draft(cx);
+        if index.is_none() {
+            self.show_archived = false;
+        }
         self.go(Page::Chat);
         let selected = index.map(|i| self.state.threads[i].id.clone());
         if let Err(e) = self.sync_view(selected) {
@@ -456,8 +462,6 @@ impl Desk {
                         ..Default::default()
                     });
                 }
-                self.go(Page::Chat);
-                self.notice = "已保存。引擎变更后需重新开启定时任务。".into();
             }
             Page::Bots => {
                 ensure!(
@@ -514,6 +518,10 @@ impl Desk {
                     status: "已暂停".into(),
                 };
                 if let Some(i) = f.editing {
+                    ensure!(
+                        !self.jobs.iter().any(|(_, k)| *k == i),
+                        "请等待该任务运行结束后再编辑"
+                    );
                     s.jobs[i] = job
                 } else {
                     s.jobs.push(job)
@@ -578,15 +586,19 @@ impl Desk {
             _ => {}
         }
         self.form = None;
-        self.save();
+        self.host.save_settings(&self.state)?;
         Ok(())
     }
     fn send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.current.is_some_and(|i| self.state.threads[i].archived) {
+            return;
+        }
         if self.busy.is_some() || self.running() {
             self.notice = "请等待当前任务完成".into();
             cx.notify();
             return;
         }
+        self.pick = false;
         let text = self.composer.read(cx).value().trim().to_owned();
         if text.is_empty() {
             return;
@@ -647,7 +659,13 @@ impl Desk {
         } else if self.tick.elapsed() >= Duration::from_secs(5) {
             self.tick = Instant::now();
             let n = Local::now().naive_local();
-            if let Some(i) = self.state.jobs.iter().position(|j| j.due(n)) {
+            if let Some(i) = self
+                .state
+                .jobs
+                .iter()
+                .enumerate()
+                .position(|(i, j)| j.due(n) && !self.jobs.iter().any(|(_, k)| i == *k))
+            {
                 let j = &mut self.state.jobs[i];
                 j.mark(n, "执行中");
                 let q = j.prompt.clone();
@@ -690,7 +708,12 @@ impl Desk {
                 .w_full(),
             )
         }
-        if self.state.threads.is_empty() {
+        if !self
+            .state
+            .threads
+            .iter()
+            .any(|t| t.archived == self.show_archived)
+        {
             recent = recent.child(label("暂无会话").pl(px(11.)).mt_2())
         }
         let mut nav = col().gap(px(2.)).pb_3().pt_2();
@@ -719,6 +742,58 @@ impl Desk {
                 .w_full(),
             )
         }
+        let mut title = col().pt_3().pb_2().child(
+            btn(
+                "projects",
+                "个人工作区",
+                Some(I::GalleryVerticalEnd),
+                self.projects.is_some(),
+                cx,
+                |s, _, _| {
+                    if s.projects.take().is_none() {
+                        match s.host.projects() {
+                            Ok(list) => s.projects = Some(list),
+                            Err(e) => s.notice = e.to_string(),
+                        }
+                    }
+                },
+            )
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(gap())
+            .child(symbol(I::ChevronDown)),
+        );
+        if let Some(projects) = &self.projects {
+            let mut list = col().id("project-list").max_h(px(185.)).overflow_y_scroll();
+            for (i, path) in projects.iter().enumerate() {
+                let path = path.clone();
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .to_string();
+                list = list.child(
+                    btn(
+                        format!("project-{i}"),
+                        name,
+                        Some(I::Folder),
+                        path == self.state.root,
+                        cx,
+                        move |s, w, cx| {
+                            s.switch_root(path.clone(), w, cx);
+                        },
+                    )
+                    .text_size(px(12.)),
+                );
+            }
+            title = title.child(list).child(btn(
+                "open-project",
+                "打开文件夹",
+                Some(I::FolderOpen),
+                false,
+                cx,
+                |s, w, cx| s.choose_root(w, cx),
+            ));
+        }
         col()
             .w(px(212.))
             .h_full()
@@ -727,15 +802,7 @@ impl Desk {
             .bg(rgb(0xf8f8f9))
             .border_r_1()
             .border_color(rgb(RULE))
-            .child(
-                row()
-                    .h(px(59.))
-                    .px(px(10.))
-                    .gap_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(symbol(I::GalleryVerticalEnd))
-                    .child("个人工作区"),
-            )
+            .child(title)
             .child(
                 btn(
                     "new",
@@ -925,6 +992,9 @@ impl Desk {
                     })),
             );
         }
+        if self.current.is_some_and(|i| self.state.threads[i].archived) {
+            return surface.child(label("该会话已归档。点击上方「恢复」可继续对话。"));
+        }
         if self.pick {
             let mut menu = col()
                 .id("pick")
@@ -946,7 +1016,8 @@ impl Desk {
                     move |s, _, _| {
                         if s.bot != i {
                             s.bot = i;
-                            s.current = None
+                            s.current = None;
+                            s.show_archived = false;
                         }
                         s.pick = false
                     },
@@ -1319,7 +1390,9 @@ impl Desk {
                             s.notice = format!("{e:#}")
                         } else if s.view == Page::Model {
                             s.open(None, w, cx);
-                            s.notice = "新会话已应用引擎配置，历史会话保留原设置。".into();
+                            s.notice =
+                                "新会话已应用引擎配置。历史会话保留原设置，定时任务需重新启用。"
+                                    .into();
                         }
                     },
                 ))),

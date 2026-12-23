@@ -235,7 +235,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ade-images-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let src = root.join("图.png");
-        fs::write(&src, include_bytes!("../docs/reference.png")).unwrap();
+        // Only the signature is inspected here. Keep protocol tests independent of UI screenshots.
+        fs::write(&src, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
         fs::write(root.join("brief.md"), "说明文件").unwrap();
         let names = vec!["图.png".to_owned(), "brief.md".to_owned()];
         let ready = prepare(&root, &names, true).unwrap();

@@ -90,6 +90,10 @@ impl Workbench {
         Ok(pid)
     }
 
+    pub fn projects(&self) -> Result<Vec<std::path::PathBuf>> {
+        self.inner.lock().unwrap().store.projects()
+    }
+
     pub fn project_path(&self, project: &str) -> Result<std::path::PathBuf> {
         self.inner.lock().unwrap().store.path(project)
     }

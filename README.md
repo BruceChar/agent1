@@ -1,46 +1,49 @@
 # Agent One
 
-本地 Agent 开发环境（ADE）。用多个项目和会话组织编程任务，在同一窗口查看流式回复、审批命令、检查 Git 差异。需要并行修改同一个仓库时，可以从 HEAD 创建独立工作树。
+面向 Windows 和 macOS 的本地 Agent 工作台。桌面端用 Rust 和 GPUI 实现，直接调用原有的 Workbench、SQLite 和 Agent 适配器。默认引擎为 Codex。浏览器入口可通过 `--web` 单独启动。
+
+![原生工作台中的 Codex 会话与文件引用](docs/output.png)
 
 ## 启动
 
-使用 Rust stable、Git 和支持 app-server 的 Codex CLI。本机验证版本为 Rust 1.95 和 Codex CLI 0.179.0。首次使用 Codex 前请在终端完成登录，工作台复用本机配置。
+安装 Rust stable、Git 和支持 `app-server` 的 Codex CLI。首次使用前请通过本机 Codex 完成登录。Windows 构建建议使用 MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。macOS 构建需要 Xcode 和 Metal 编译器。
 
 ```sh
 codex --version
 cargo run --locked -- .
 ```
 
-macOS 默认启动桌面窗口。也可以运行浏览器模式，打开终端输出的完整本机链接。其他平台默认使用浏览器模式。无需安装 Node 或 pnpm。
+- 在 Windows 和 macOS 上，以上命令会在当前目录打开[原生工作台](docs/reference.png)。可把 `.` 换成项目路径。Windows 用户可通过 `--codex` 指定 `codex.exe` 的绝对路径。
+- 用 `cargo run --locked -- --web .` 启动原有的浏览器客户端，在终端打开打印的本机链接。其他平台默认使用此入口。两种客户端共用数据库，同一数据目录同时只能运行一个实例。
+- Windows 可执行 `cargo build --release --locked` 构建 `target/release/agent-one.exe`。macOS 可执行 `bash scripts/package-macos.sh` 生成 `target/release/Agent One.app` 和 `target/Agent-One-macOS.zip`。macOS 本地签名包未做 Apple 公证。
+- [Desktop 工作流](.github/workflows/desktop.yml) 在 Windows、macOS 上分别运行工作区测试、构建及原生窗口启动检查。运行成功后可在 GitHub Actions 下载对应平台的调试预览包。
 
-```sh
-cargo run --locked -- --web /path/to/project
-cargo run --locked -- --codex /path/to/codex /path/to/project
-cargo run --locked -- --help
-```
+## 桌面工作流
 
-在 Mac 上运行 `scripts/package-macos.sh`，生成本机签名的 `target/release/Agent One.app`。该包供本地使用，未做 Apple 公证。用 Finder 打开后，点击「打开项目」并输入项目的绝对路径。
+1. 点击左上角「个人工作区」打开目录或切换项目。在「引擎设置」中选择模型和权限。更换配置会开启新会话，旧会话继续使用自己的引擎和权限。
+2. 在底部选择 Bot。右侧的「文件」可预览并引用工作区文件。每轮最多引用 8 个文件，单个文本上限 64 KiB，文本总计上限 128 KiB。Codex 还可接收 PNG、JPEG 和 WebP，每张上限 12 MiB。
+3. 使用 Windows 的 Ctrl + Enter 或 macOS 的 ⌘ + Enter 发送，Enter 换行。不同会话可并行执行。需要审批时，左侧会显示「待审批」，在对应会话中允许本次或拒绝。支持停止、归档、恢复和重启后续聊。
+4. 在「变更」中刷新分支和改动，点击文件查看相对 HEAD 的差异。输入新分支名可创建并进入独立工作树。原目录未提交的修改不会带入新工作树。
+5. 「保存为文件」会将回答写入项目的 `outputs/`。右侧「产物」还会列出运行期间检测到的文件变化。检测基于文件大小和修改时间，最多扫描 6,000 个条目、深入 12 层、展示 250 项变更。多个任务共用目录时，变更可能来自其他任务。
 
-## 使用方式
+## 扩展和自动化
 
-- 在左侧打开项目。新会话首次发送时创建，默认使用 Codex。发送前可指定模型 ID，留空则使用 Agent 默认配置。按 Enter 发送，Shift+Enter 换行。
-- 同一会话串行执行。不同会话可同时运行，默认共享选中项目的文件。需要隔离时，先在右侧点「新建工作树」，指定新分支。工作树从 HEAD 创建，不携带未提交修改，作为新项目打开。
-- 点击文件查看相对 HEAD 的差异，包含暂存和未暂存的合并结果。未跟踪文件单独预览。回合开始、结束以及窗口重新获得焦点时刷新，也可手动刷新。
-- 待审批的会话会在左侧提示。支持按次授权、拒绝和停止本轮。归档会话会释放连接、保留历史，在「已归档」中可恢复。归档不会删除工作树或分支。
-- 从命令行增加一个 ACP v1 stdio Agent，之后在新会话底部的 Agent 列表选择 ACP。程序路径与参数分开传递，每个参数重复一次 `--acp-arg`。若该程序不需要参数，可省略此选项。
+| 功能 | 使用方式 |
+| --- | --- |
+| Bot | 维护职责说明、技能和授权的 MCP 服务。技能正文会随请求发送给所选引擎。 |
+| 第三方技能 | 在技能管理中导入本地 `SKILL.md` 或所在目录，审阅、启用后再分配给 Bot。仅导入指令文本，不自动安装依赖或执行附带脚本。 |
+| MCP | 支持 Streamable HTTP、`sse+https://…` 旧式 SSE 及本地 stdio。stdio 使用 JSON 字符串数组，第一项为程序绝对路径。连接测试会启动服务，请只添加可信程序。启用并授权后，从会话的「工具」手动确认调用。返回结果只在工具页展示。 |
+| 定时任务 | 按本地时间每天、工作日或每周一运行，保存后手动启用。原生应用运行时才会触发，错过的当日任务可补跑一次。任务绑定项目、Bot 和指令，启动独立只读会话，不沿用附件。更换引擎后需重新启用。 |
+| DeepSeek Harness | 使用本地 dsh headless 配置，可指定程序或 npm 包的 `lib/bin.js`。脚本入口需要 Node.js。 |
+| 兼容 API | 填写 Chat Completions 完整地址、模型名和密钥环境变量名。支持 HTTPS 和本机 HTTP。可运行 `python scripts/demo_sse.py` 本地验证 SSE 流式回复。 |
+| ACP | 以 `--acp /path/to/agent --acp-arg=--stdio` 启动，在引擎设置中选 ACP。每个参数重复一次 `--acp-arg`。ACP 的权限由外部程序控制，不参与定时任务。 |
 
-```sh
-cargo run --locked -- --acp /path/to/agent --acp-arg=--stdio /path/to/project
-```
+## 数据和权限
 
-ACP 进程需要自行配置好认证。恢复旧会话需要使用原来的 Agent，并且它要声明 `loadSession`。当前支持文本、计划、工具更新、权限选择和取消，不提供 ACP 客户端文件系统、终端或交互式登录能力。
-
-## 本地数据和权限
-
-- 服务只监听 `127.0.0.1`，默认动态端口，可用 `--port` 指定。浏览器链接含本次启动的访问令牌，请勿分享。API 会校验 Host、Origin 和请求头中的令牌。
-- SQLite 明文保存项目、消息、工具输出、审批状态及远端会话 ID。macOS 默认数据目录为 `~/Library/Application Support/agent-one/`，可用 `--data-dir` 改到独立目录。单一数据目录同时只允许一个实例。工作树在该目录的 `worktrees/` 下，清理前请确认没有未提交内容。
-- Codex 请求 `workspace-write` 和 `on-request`。审批只针对 Agent 主动发出的权限请求，工作区内操作可直接执行。额外权限请求默认不授予。ACP 的进程权限和沙箱由外部 Agent 自行管理，只配置可信的程序和项目。工作台不会自动接受永久授权。
-- 本地运行指工作台和 Agent 客户端。任务内容是否传给云端取决于所用 Agent 及模型配置。
+- 桌面端直接调用 Rust 核心。仅 `--web` 模式启动本机 HTTP 服务，默认监听 `127.0.0.1` 的动态端口。链接含启动令牌，请勿分享。API 会校验 Host、Origin 和请求头令牌。
+- 原有 `sessions.sqlite3` 可直接使用。桌面配置、会话引擎和文件引用存入新增的表。原项目、消息、远端会话 ID 和审批记录继续使用已有表。数据明文存放在 Windows 的 `%LOCALAPPDATA%\agent-one` 或 macOS 的 `~/Library/Application Support/agent-one`。使用 `--data-dir` 可以指定独立路径，工作树存放在其中的 `worktrees/` 下。
+- 新建原生 Codex 会话默认只读，工作区可写模式按需审批。旧版及浏览器创建的 Codex 会话保留 `workspace-write` 和 `on-request`。工作区内的写入可能直接执行。只读请求中的额外写入审批会被拒绝。
+- 引擎可加载自己的配置和工具，MCP 页面只管理工作台直接连接的服务。只打开可信项目，引用的文件内容会提供给选中的模型。运行位置和数据传输取决于引擎配置。
 
 ## 开发
 
@@ -51,7 +54,9 @@ ACP 进程需要自行配置好认证。恢复旧会话需要使用原来的 Age
 | [src/store.rs](src/store.rs) | SQLite 持久化、消息合并和状态快照 |
 | [src/git.rs](src/git.rs) | Git 状态、差异与工作树 |
 | [src/api.rs](src/api.rs) | Axum 本机 API 与静态资源 |
-| [src/main.rs](src/main.rs) | CLI、适配器注册、macOS Tao/Wry 窗口 |
+| [src/main.rs](src/main.rs) | CLI、适配器注册与原生或 Web 模式选择 |
+| [src/desktop/](src/desktop/mod.rs) | GPUI 窗口、会话、文件与 Git 操作 |
+| [src/engines.rs](src/engines.rs) | DeepSeek Harness 与 Chat Completions 适配器 |
 | [ui/](ui/) | 打包进二进制的 HTML、CSS 和原生 JavaScript |
 
 扩展协议请看 [适配器契约](docs/adapters.md)。当前版本把模型调用和工具执行交给外部编程 Agent。旧 TypeScript 工程可从 Git 历史查看，原来的 LLM Runtime、AHF 和 Client 文档仅作历史设计参考。
@@ -62,7 +67,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-默认测试使用临时仓库、SQLite 和模拟的 stdio 子进程。已安装 Codex 的 Unix 环境还可以运行以下集成测试。第二个测试使用独立的 Codex 配置和本地模拟 Responses 服务，要求允许监听回环端口。
+默认测试使用临时仓库、SQLite、回环网络和模拟的 stdio 子进程。跨平台 Codex 测试覆盖只读拒绝、单次授权、图文输入、产物和重启恢复。已安装 Codex 的 Unix 环境还可以运行以下集成测试。第二个测试使用独立的 Codex 配置和本地模拟 Responses 服务，要求允许监听回环端口。
 
 ```sh
 CODEX_HOME="$(mktemp -d)" cargo test --locked -p agent-adapter local_codex_handshake -- --ignored

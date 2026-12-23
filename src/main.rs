@@ -99,19 +99,17 @@ fn main() -> Result<()> {
         Some(path) => store.project(&path)?,
         None => {
             let cwd = std::env::current_dir()?;
-            if let Some(last) = store.latest_project()? {
+            // Finder can launch the bundle at the filesystem root.
+            if let Some(last) = store.latest_project()?
+                && store.path(&last)?.is_dir()
+            {
                 last
-            } else
-            // Finder launches bundles at the filesystem root, which must never
-            // become the implicit writable workspace.
-            if cwd.parent().is_some() {
+            } else if cwd.parent().is_some() {
                 store.project(&cwd)?
             } else {
-                {
-                    let folder = data.join("workspace");
-                    fs::create_dir_all(&folder)?;
-                    store.project(&folder)?
-                }
+                let folder = data.join("workspace");
+                fs::create_dir_all(&folder)?;
+                store.project(&folder)?
             }
         }
     };
