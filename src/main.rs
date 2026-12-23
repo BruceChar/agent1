@@ -28,9 +28,6 @@ struct Cli {
     /// 仅启动浏览器版，输出本机访问链接
     #[arg(long)]
     web: bool,
-    /// 仅通过标准输入输出运行 Codex App Server，握手与审批由调用方管理
-    #[arg(long, conflicts_with_all = ["web","smoke_test","port","data_dir","acp","acp_arg"])]
-    app_server: bool,
     /// Start the native renderer and close after initialization (CI).
     #[arg(long, hide = true, conflicts_with = "web", requires = "data_dir")]
     smoke_test: bool,
@@ -92,15 +89,6 @@ fn codex_executable(path: PathBuf, native: bool) -> Result<PathBuf> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if cli.app_server {
-        let program = executable(cli.codex)?;
-        let program = agent::executable(program.to_str().context("Codex 路径编码无效")?, "codex")?;
-        let cwd = cli
-            .project
-            .unwrap_or_else(|| PathBuf::from("."))
-            .canonicalize()?;
-        return agent_adapter::app_server::serve_stdio(&program, &cwd);
-    }
     let data = cli
         .data_dir
         .or_else(|| dirs::data_local_dir().map(|p| p.join("agent-one")))
@@ -176,17 +164,17 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn stdio_server_has_no_workbench_options() {
+    fn rejects_standalone_app_server_but_accepts_codex_in_the_workbench() {
         use super::{Cli, Parser};
-        assert!(Cli::try_parse_from(["agent-one", "--app-server", "."]).is_ok());
-        for arg in [
-            "--web",
-            "--acp=x",
-            "--port=8080",
-            "--data-dir=workbench",
-            "--smoke-test",
+        let err = Cli::try_parse_from(["agent-one", "--app-server", "."])
+            .err()
+            .expect("removed flag");
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        for args in [
+            vec!["agent-one", "--codex", "codex", "."],
+            vec!["agent-one", "--web", "--codex", "codex", "."],
         ] {
-            assert!(Cli::try_parse_from(["agent-one", "--app-server", arg]).is_err());
+            assert!(Cli::try_parse_from(args).is_ok());
         }
     }
 

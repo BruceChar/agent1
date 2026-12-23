@@ -45,7 +45,7 @@ Codex 和 ACP 可保持长连接并使用远端会话 ID 恢复。[短连接适�
 
 遵循 [Codex App Server 手册](https://developers.openai.com/codex/app-server/)，以已安装的官方 CLI 为服务端。每条活动连接由工作台启动一个 `codex app-server --listen stdio://` 子进程。工作台不开放监听端口。Codex 采用省略 `jsonrpc` 版本字段的 JSONL，ACP v1 单独保留标准 JSON-RPC 2.0 信封。
 
-独立入口 `agent-one --app-server [项目路径]` 让本地客户端直接对接同一官方服务端。标准输入输出专用于协议，错误写入标准错误。此入口不启动 GPUI、Web、数据库或其他适配器，不读取工作台配置。调用端自行负责握手、沙箱和审批，应只向受信任的本地客户端提供此通道。桌面和 Web 则始终经过工作台适配器。
+桌面和 Web 均通过工作台适配器管理 Codex 连接、线程和审批。
 
 | 模块 | 责任 |
 | --- | --- |

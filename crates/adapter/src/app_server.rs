@@ -15,33 +15,6 @@ use crate::{OpenSession, rpc::Rpc};
 
 const STDIO_ARGS: [&str; 3] = ["app-server", "--listen", "stdio://"];
 
-/// Run the official stdio service for a local client. The client owns the
-/// handshake and all approvals. No workbench storage or network listener.
-pub fn serve_stdio(program: &Path, cwd: &Path) -> Result<()> {
-    ensure!(
-        program.is_absolute() && program.is_file(),
-        "请指定 Codex 可执行文件的绝对路径"
-    );
-    let mut command = std::process::Command::new(program);
-    command.args(STDIO_ARGS).current_dir(cwd);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(command.exec().into())
-    }
-    #[cfg(not(unix))]
-    {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let status = command.status()?;
-        ensure!(status.success(), "Codex App Server 已退出 ({status})");
-        Ok(())
-    }
-}
-
 pub(crate) struct Client {
     rpc: Rpc,
 }
