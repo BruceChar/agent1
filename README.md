@@ -16,7 +16,7 @@ cargo run --locked -- .
 - 在 Windows 和 macOS 上，以上命令会在当前目录打开[原生工作台](docs/reference.png)。可把 `.` 换成项目路径。Windows 用户可通过 `--codex` 指定 `codex.exe` 的绝对路径。
 - 用 `cargo run --locked -- --web .` 启动原有的浏览器客户端，在终端打开打印的本机链接。其他平台默认使用此入口。两种客户端共用数据库，同一数据目录同时只能运行一个实例。
 - Windows 可执行 `cargo build --release --locked` 构建 `target/release/agent-one.exe`。macOS 可执行 `bash scripts/package-macos.sh` 生成 `target/release/Agent One.app` 和 `target/Agent-One-macOS.zip`。macOS 本地签名包未做 Apple 公证。
-- [Desktop 工作流](.github/workflows/desktop.yml) 在 Windows、macOS 上分别运行工作区测试、构建及原生窗口启动检查。运行成功后可在 GitHub Actions 下载对应平台的调试预览包。
+- [Desktop 工作流](.github/workflows/desktop.yml) 在 Windows、macOS 上分别运行工作区测试和 GPUI 测试窗口绘制。Windows 启动真实窗口。macOS 在 Intel 主机测试并将 x86_64 与 arm64 合并为通用应用，验证程序包和两种架构，仅在有 Metal 设备时启动真实窗口。可在 GitHub Actions 下载对应平台的调试预览包。
 
 ## 桌面工作流
 

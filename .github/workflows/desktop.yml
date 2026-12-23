@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: native-preview-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   test:
@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # Use the Intel host pool to test macOS natively and compile both architectures.
+        os: [windows-latest, macos-15-intel]
     timeout-minutes: 55
     env:
       CARGO_INCREMENTAL: '0'
@@ -28,41 +29,56 @@ jobs:
       - name: Use Rust stable
         run: rustup update stable --no-self-update
       - name: Prepare Metal
-        if: runner.os == 'macOS' && hashFiles('src/desktop/*.rs') != ''
+        if: runner.os == 'macOS'
         run: |
           xcrun -sdk macosx metal -v || xcodebuild -downloadComponent MetalToolchain
           xcrun -sdk macosx --find metallib
+          rustup target add aarch64-apple-darwin --toolchain stable
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/debug/deps
             target/debug/build
-            target/debug/.fingerprint
+            target/aarch64-apple-darwin/debug/build
           key: gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: gpui-${{ runner.os }}-${{ runner.arch }}-
       - name: Run workspace tests
         run: cargo +stable test --workspace --locked
       - name: Build desktop application
         run: cargo +stable build --locked
-      - name: Smoke test
+      - name: Windows native window smoke test
         timeout-minutes: 3
-        if: hashFiles('src/desktop/*.rs') != ''
+        if: runner.os == 'Windows'
         shell: bash
-        run: |
-          cargo +stable run --locked -- --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
+        run: cargo +stable run --locked -- --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
       - name: Package Windows preview
-        if: runner.os == 'Windows' && hashFiles('src/desktop/*.rs') != ''
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: Agent-One-Windows
           path: target/debug/agent-one.exe
           if-no-files-found: error
       - name: Package macOS preview
-        if: runner.os == 'macOS' && hashFiles('src/desktop/*.rs') != ''
-        run: bash scripts/package-macos.sh --preview
+        if: runner.os == 'macOS'
+        run: bash scripts/package-macos.sh --preview --universal
+      - name: Verify packaged Mac app and native window on Metal hosts
+        timeout-minutes: 4
+        if: runner.os == 'macOS'
+        run: |
+          app="target/debug/Agent One.app/Contents/MacOS/agent-one"
+          lipo -verify_arch x86_64 arm64 "$app"
+          lipo -info "$app"
+          python3 scripts/check-bundle.py "$app"
+          devices=$(xcrun swift -e 'import Metal; print(MTLCopyAllDevices().count)')
+          echo "Metal devices on runner: $devices"
+          if [[ "$devices" == 0 ]]; then
+            echo "::notice::No Metal GPU available. GPUI test-window drawing and bundle startup tested. Hardware presentation unverified."
+          else
+            "$app" --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
+          fi
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS' && hashFiles('src/desktop/*.rs') != ''
+        if: runner.os == 'macOS'
         with:
           name: Agent-One-macOS
           path: target/Agent-One-macOS.zip

@@ -1,6 +1,8 @@
 use agent_one::{agent, domain::*, files, mcp, wire, workbench::Workbench};
 mod bridge;
 mod explorer;
+#[cfg(test)]
+mod tests;
 use anyhow::{Context as _, Result, ensure};
 use chrono::{Local, NaiveTime};
 use explorer::{Explorer, Tab};
