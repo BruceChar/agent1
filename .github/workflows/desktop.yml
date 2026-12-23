@@ -1,0 +1,59 @@
+name: Desktop
+on:
+  push:
+    branches: [main, codex/gpui-native-workbench]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Native (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use Rust stable
+        run: rustup update stable --no-self-update
+      - name: Prepare Metal
+        if: runner.os == 'macOS' && hashFiles('src/desktop/*.rs') != ''
+        run: |
+          xcrun -sdk macosx metal -v || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx --find metallib
+      - name: Run workspace tests
+        run: cargo +stable test --workspace --locked
+      - name: Build desktop application
+        run: cargo +stable build --locked
+      - name: Smoke test
+        if: hashFiles('src/desktop/*.rs') != ''
+        shell: bash
+        run: |
+          cargo +stable run --locked -- --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
+      - name: Package Windows preview
+        if: runner.os == 'Windows' && hashFiles('src/desktop/*.rs') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Agent-One-Windows
+          path: target/debug/agent-one.exe
+          if-no-files-found: error
+      - name: Package macOS preview
+        if: runner.os == 'macOS' && hashFiles('src/desktop/*.rs') != ''
+        run: bash scripts/package-macos.sh --preview
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS' && hashFiles('src/desktop/*.rs') != ''
+        with:
+          name: Agent-One-macOS
+          path: target/Agent-One-macOS.zip
+          if-no-files-found: error
