@@ -1,0 +1,381 @@
+//! Conversation history, draft lifecycle, input toolbar and interactive send.
+use super::*;
+use gpui_component::input::RopeExt;
+
+#[derive(Default)]
+pub(super) struct Draft {
+    text: String,
+    cursor: usize,
+    refs: Vec<String>,
+    picked: Vec<PathBuf>,
+}
+
+impl Desk {
+    fn clear(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |s, cx| {
+            s.set_value("", w, cx);
+            s.focus(w, cx)
+        });
+    }
+    pub(super) fn stash_draft(&mut self, cx: &App) {
+        let input = self.composer.read(cx);
+        let text = input.value().to_string();
+        let cursor = input.cursor();
+        let refs = std::mem::take(&mut self.explorer.refs);
+        let picked = std::mem::take(&mut self.picked);
+        if !text.is_empty() || !refs.is_empty() || !picked.is_empty() {
+            self.drafts.insert(
+                (self.state.root.clone(), self.current),
+                Draft {
+                    text,
+                    cursor,
+                    refs,
+                    picked,
+                },
+            );
+        }
+    }
+    pub(super) fn restore_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Draft {
+            text,
+            cursor,
+            refs,
+            picked,
+        } = self
+            .drafts
+            .remove(&(self.state.root.clone(), self.current))
+            .unwrap_or_default();
+        self.picked = picked;
+        self.explorer.refs = refs;
+        self.composer.update(cx, |s, cx| {
+            s.set_value(text, w, cx);
+            let position = s.text().offset_to_position(cursor);
+            s.set_cursor_position(position, w, cx);
+        });
+    }
+    pub(super) fn send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pending_choice = None;
+        self.completion = Default::default();
+        if self.current.is_some_and(|i| self.state.threads[i].archived) {
+            return;
+        }
+        if self.busy.is_some() || self.running() {
+            self.notice = "请等待当前任务完成".into();
+            cx.notify();
+            return;
+        }
+        let text = self.composer.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        if !self.model().configured() {
+            self.edit(Page::Model, None, w, cx);
+        } else if let Err(e) = agent_one::directives::Directives::parse(&self.state, &text) {
+            self.notice = e.to_string();
+        } else if let Err(e) = files::prepare_picked(
+            &self.state.root,
+            &self.explorer.refs,
+            &self.picked,
+            self.model().engine == Engine::Codex,
+        ) {
+            self.notice = format!("引用无效，已保留草稿 · {e:#}");
+        } else {
+            match self.start(text, self.bot, None) {
+                Ok(()) => self.clear(w, cx),
+                Err(e) => self.notice = format!("{e:#}"),
+            }
+        }
+        cx.notify();
+    }
+    pub(super) fn chat(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let configured = self.model().configured();
+        let mut surface = col()
+            .w_full()
+            .max_w(px(822.))
+            .mx_auto()
+            .h_full()
+            .px(px(24.))
+            .pb(px(12.));
+        if let Some(i) = self.current {
+            let mut log = col()
+                .id("conversation")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.history)
+                .py(px(26.))
+                .gap(px(32.));
+            for (idx, t) in self.state.threads[i].turns.iter().enumerate() {
+                let msg = col()
+                    .w_full()
+                    .flex_none()
+                    .gap(px(13.))
+                    .text_size(px(15.))
+                    .line_height(px(25.))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .max_w(relative(0.82))
+                            .bg(rgb(0xeaf3fc))
+                            .rounded(px(19.))
+                            .px(px(16.))
+                            .py(px(9.))
+                            .child(t.question.clone()),
+                    )
+                    .when(!t.references.is_empty(), |d| {
+                        d.child(label(format!("引用 · {}", t.references.join("、"))).ml_auto())
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .whitespace_normal()
+                            .child(t.answer.trim_end().to_string()),
+                    )
+                    .when(!t.events.is_empty(), |d| {
+                        d.child(self.events(i, idx, t, cx))
+                    })
+                    .when(t.status != "完成", |d| d.child(label(t.status.clone())))
+                    .when(!t.answer.is_empty(), |d| {
+                        d.child(
+                            row()
+                                .gap_1()
+                                .text_color(rgb(MUTED))
+                                .text_size(px(12.))
+                                .child(icon_button(
+                                    format!("copy-{idx}"),
+                                    "复制回复",
+                                    I::Copy,
+                                    cx,
+                                    move |s, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            s.state.threads[i].turns[idx].answer.clone(),
+                                        ));
+                                        s.notice = "已复制".into();
+                                    },
+                                ))
+                                .when(t.status != "执行中", |d| {
+                                    d.child(icon_button(
+                                        format!("export-{idx}"),
+                                        "保存为文件",
+                                        I::File,
+                                        cx,
+                                        move |s, _, _| s.export_turn(i, idx),
+                                    ))
+                                })
+                                .when(!t.outputs.is_empty(), |d| {
+                                    d.child(btn(
+                                        format!("outputs-{idx}"),
+                                        format!("{} 个产物", t.outputs.len()),
+                                        None,
+                                        false,
+                                        cx,
+                                        |s, _, _| {
+                                            s.explorer.tab = Tab::Outputs;
+                                            s.explorer.visible = true;
+                                            s.explorer.selected = None;
+                                        },
+                                    ))
+                                }),
+                        )
+                    });
+                log = log.child(msg)
+            }
+            surface = surface.child(log);
+        } else {
+            surface = surface.justify_center().child(
+                col()
+                    .items_center()
+                    .gap(px(6.))
+                    .mb(px(24.))
+                    .child(
+                        div()
+                            .text_size(px(27.))
+                            .line_height(px(38.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if self.bot == 0 {
+                                "今天想做什么？".to_owned()
+                            } else {
+                                self.state.bots[self.bot].name.clone()
+                            }),
+                    )
+                    .child(
+                        btn(
+                            "project",
+                            shell::folder_name(&self.state.root),
+                            Some(I::Folder),
+                            false,
+                            cx,
+                            |s, w, cx| s.choose_root(w, cx),
+                        )
+                        .max_w(px(300.))
+                        .text_size(px(16.))
+                        .text_color(rgb(MUTED))
+                        .child(symbol(I::ChevronDown)),
+                    ),
+            );
+        }
+        if self.current.is_some_and(|i| self.state.threads[i].archived) {
+            return surface.child(label("该会话已归档，点击标题栏中的恢复按钮可继续对话。"));
+        }
+        let mut bar = row()
+            .w_full()
+            .flex_wrap()
+            .gap(px(3.))
+            .text_size(px(13.))
+            .child(icon_button(
+                "attach",
+                "添加文件",
+                I::Plus,
+                cx,
+                |s, w, cx| s.pick_files(cx, w),
+            ));
+        if !self.state.servers.is_empty()
+            && let Ok(bot) = agent_one::directives::Directives::draft_bot(
+                &self.state,
+                &self.composer.read(cx).value(),
+                self.bot,
+            )
+            && self
+                .state
+                .servers
+                .iter()
+                .any(|s| s.enabled && self.state.bots[bot].servers.contains(&s.name))
+        {
+            bar = bar.child(icon_button(
+                "call",
+                "调用 MCP 工具",
+                I::Globe,
+                cx,
+                |s, w, cx| s.edit(Page::Tool, None, w, cx),
+            ));
+        }
+        let mut right = self.inference_bar(row().gap(px(2.)), cx);
+        let active = self.busy.is_some() || self.running();
+        let empty = self.composer.read(cx).value().trim().is_empty();
+        let send = if active {
+            btn("stop", "", None, false, cx, |s, _, _| s.stop("已停止"))
+                .child(div().size(px(11.)).rounded(px(2.)).bg(rgb(WHITE)))
+                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("停止").build(w, cx))
+        } else {
+            let tip = if !configured {
+                "配置模型"
+            } else if cfg!(target_os = "macos") {
+                "发送  ⌘ Enter"
+            } else {
+                "发送  Ctrl Enter"
+            };
+            icon_button(
+                "send",
+                tip,
+                if configured { I::ArrowUp } else { I::Settings2 },
+                cx,
+                |s, w, cx| {
+                    if !s.model().configured() {
+                        s.edit(Page::Model, None, w, cx)
+                    } else {
+                        s.send(w, cx)
+                    }
+                },
+            )
+        };
+        right = right.child(
+            solid(send)
+                .size(px(32.))
+                .ml_1()
+                .px_0()
+                .justify_center()
+                .rounded_full()
+                .when(empty && !active && configured, |d| {
+                    d.opacity(0.25).cursor_default()
+                }),
+        );
+        bar = bar.child(gap()).child(right.ml_auto());
+        let composer = col()
+            .debug_selector(|| "composer".into())
+            .w_full()
+            .flex_none()
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(0xe5e5e5))
+            .rounded(px(20.))
+            .shadow_sm()
+            .px(px(10.))
+            .pt(px(11.))
+            .pb(px(9.))
+            .gap(px(6.))
+            .when(
+                !self.explorer.refs.is_empty() || !self.picked.is_empty(),
+                |d| d.child(self.references(cx)),
+            )
+            .child(
+                Input::new(&self.composer)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false),
+            )
+            .child(bar)
+            .relative()
+            .when(self.composer.read(cx).focus_handle(cx).is_focused(w), |d| {
+                d.when_some(self.completion_menu(cx), |d, menu| {
+                    d.child(deferred(menu).with_priority(2))
+                })
+            });
+        let changes = self
+            .vcs
+            .changes
+            .as_ref()
+            .map(|v| v.branch.clone())
+            .unwrap_or_else(|| "变更".into());
+        let footer = row()
+            .mt(px(5.))
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .child(
+                btn(
+                    "engine",
+                    if configured {
+                        match self.model().engine {
+                            Engine::Codex | Engine::Dsh => {
+                                if self.model().writable {
+                                    "工作区可写".to_string()
+                                } else {
+                                    "只读权限".to_string()
+                                }
+                            }
+                            _ => self.model().label(),
+                        }
+                    } else {
+                        "未连接模型".to_owned()
+                    },
+                    Some(I::Settings2),
+                    false,
+                    cx,
+                    |s, w, cx| s.edit(Page::Model, None, w, cx),
+                )
+                .max_w(relative(0.52))
+                .h(px(30.)),
+            )
+            .child(gap())
+            .child(
+                btn(
+                    "changes",
+                    changes,
+                    Some(I::Replace),
+                    self.explorer.visible && self.explorer.tab == Tab::Changes,
+                    cx,
+                    |s, w, cx| {
+                        s.explorer.visible = true;
+                        s.explorer.tab = Tab::Changes;
+                        s.explorer.selected = None;
+                        s.load_changes(w, cx);
+                    },
+                )
+                .max_w(relative(0.38))
+                .h(px(30.)),
+            );
+        surface
+            .child(composer)
+            .child(footer)
+            .when(self.current.is_none(), |d| d.child(div().h(px(34.))))
+    }
+}

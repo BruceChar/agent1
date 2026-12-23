@@ -5,7 +5,7 @@ use std::path::Path;
 #[derive(Default)]
 pub(super) struct Vcs {
     branch: Option<Entity<InputState>>,
-    changes: Option<git::Changes>,
+    pub(super) changes: Option<git::Changes>,
     pending: bool,
     notice: String,
     diff: Option<String>,
@@ -13,7 +13,7 @@ pub(super) struct Vcs {
 }
 
 impl Desk {
-    fn load_changes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn load_changes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let root = self.state.root.clone();
         if self.vcs.pending {
             return;
@@ -224,7 +224,7 @@ fn basename(path: &str) -> String {
 impl Explorer {
     pub fn new(root: &Path) -> Self {
         let mut pane = Self {
-            visible: true,
+            visible: false,
             refs: vec![],
             selected: None,
             tab: Tab::Files,
@@ -284,14 +284,16 @@ impl Desk {
         match result {
             Err(e) => self.notice = e.to_string(),
             Ok(path) => {
-                self.projects = None;
+                self.nav.projects = self.host.projects().unwrap_or_else(|_| vec![path.clone()]);
                 if self.state.root == path {
                     self.go(Page::Chat);
                     return;
                 }
+                self.remember();
                 self.stash_draft(cx);
                 self.state.root = path;
                 self.current = None;
+                self.bot = 0;
                 self.show_archived = false;
                 self.explorer = Explorer::new(&self.state.root);
                 self.vcs = Default::default();
@@ -302,32 +304,6 @@ impl Desk {
                 self.save();
             }
         }
-    }
-    pub(super) fn choose_root(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            self.notice = "请在当前运行结束后切换目录".into();
-            return;
-        }
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("选取工作区目录".into()),
-        });
-        cx.spawn_in(w, async move |weak, cx| {
-            let picked = selected.await;
-            let _ = weak.update_in(cx, |s, w, cx| {
-                match picked {
-                    Ok(Ok(Some(paths))) if !paths.is_empty() && s.busy.is_none() => {
-                        s.switch_root(paths[0].clone(), w, cx);
-                    }
-                    Ok(Err(e)) => s.notice = e.to_string(),
-                    _ => {}
-                }
-                cx.notify()
-            });
-        })
-        .detach();
     }
     pub(super) fn export_turn(&mut self, i: usize, idx: usize) {
         let t = &mut self.state.threads[i];
@@ -367,13 +343,33 @@ impl Desk {
                 .max_w(px(165.)),
             );
         }
+        for (i, path) in self.picked.iter().enumerate() {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            items = items.child(
+                btn(
+                    format!("external-{i}"),
+                    name,
+                    Some(I::Close),
+                    true,
+                    cx,
+                    move |s, _, _| {
+                        s.picked.remove(i);
+                    },
+                )
+                .max_w(px(176.)),
+            );
+        }
         items
     }
     pub(super) fn right_panel(&self, cx: &Context<Self>) -> Div {
         let root = &self.state.root;
         let pane = &self.explorer;
         let mut tabs = row()
-            .h(px(53.))
+            .h(px(43.))
             .gap(px(1.))
             .px_2()
             .flex_none()
@@ -447,7 +443,7 @@ impl Desk {
         ));
         let side = col()
             .h_full()
-            .w(px(302.))
+            .w(px(312.))
             .flex_none()
             .text_size(px(13.))
             .border_l_1()
@@ -503,15 +499,16 @@ impl Desk {
                     move |s, _, _| {
                         let mut refs = s.explorer.refs.clone();
                         switch(&mut refs, &attach);
-                        if !picked {
-                            if let Err(e) = files::prepare(
+                        if !picked
+                            && let Err(e) = files::prepare_picked(
                                 &s.state.root,
                                 &refs,
+                                &s.picked,
                                 s.model().engine == Engine::Codex,
-                            ) {
-                                s.notice = format!("{e:#}");
-                                return;
-                            }
+                            )
+                        {
+                            s.notice = format!("{e:#}");
+                            return;
                         }
                         s.explorer.refs = refs;
                     },
@@ -658,6 +655,10 @@ impl Desk {
             );
         }
         for (idx, (name, dir, detail)) in items.into_iter().skip(page * 80).take(80).enumerate() {
+            if pane.tab == Tab::References && name.starts_with("外部文件:") {
+                rows = rows.child(label(name).px_2().py_1().truncate());
+                continue;
+            }
             let caption = if pane.tab == Tab::Files {
                 basename(&name)
             } else {

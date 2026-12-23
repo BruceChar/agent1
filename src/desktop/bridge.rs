@@ -13,6 +13,7 @@ impl Desk {
     pub(super) fn sync_view(&mut self, selected: Option<String>) -> Result<()> {
         let revision = self.host.revision();
         let rows = self.host.threads(selected.as_deref())?;
+        self.nav.projects = self.host.projects()?;
         let mut index = std::collections::HashMap::new();
         for (i, t) in self.state.threads.iter().enumerate() {
             index.insert(t.id.clone(), i);
@@ -59,11 +60,20 @@ impl Desk {
             let project = self.host.add_project(root)?;
             self.host.create_native(&project, &Profile { model, bot })?
         };
-        self.host.submit_input(sid.clone(), text, refs)?;
+        if job.is_some() {
+            self.host.submit_input(sid.clone(), text, refs)?;
+        } else {
+            self.host
+                .submit_composed(sid.clone(), text, refs, self.picked.clone())?;
+        }
         if let Some(i) = job {
             self.jobs.push((sid, i));
         } else {
+            if self.current.is_none() {
+                self.remember();
+            }
             self.explorer.refs.clear();
+            self.picked.clear();
             self.show_archived = false;
             self.sync_view(Some(sid))?;
             self.history.scroll_to_bottom();

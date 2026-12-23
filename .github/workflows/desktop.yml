@@ -1,7 +1,7 @@
 name: Desktop
 on:
   push:
-    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort]
+    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout]
   workflow_dispatch:
 permissions:
   contents: read

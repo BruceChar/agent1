@@ -155,10 +155,14 @@ impl Workbench {
         &self,
         root: &std::path::Path,
         bin: &str,
+        provider: Option<&str>,
     ) -> Result<agent_adapter::ModelCatalog> {
-        timeout(Duration::from_secs(15), self.codex(bin)?.models(root))
-            .await
-            .context("读取模型列表超时")?
+        timeout(
+            Duration::from_secs(15),
+            self.codex(bin)?.models(root, provider),
+        )
+        .await
+        .context("读取模型列表超时")?
     }
     pub fn set_inference(&self, sid: &str, choice: Inference) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
@@ -166,7 +170,9 @@ impl Workbench {
             !inner.running.contains_key(sid),
             "请在本轮完成后调整模型或推理深度"
         );
-        let reset = choice.model.is_empty() || choice.effort.is_none();
+        let previous = inner.store.profile(sid)?.and_then(|p| p.model.provider);
+        let reset =
+            previous != choice.provider || choice.model.is_empty() || choice.effort.is_none();
         inner.store.set_inference(sid, choice)?;
         // Discard the live session's overrides for custom models without a known effort.
         if reset {
@@ -218,6 +224,24 @@ impl Workbench {
         text: String,
         refs: Vec<String>,
     ) -> Result<()> {
+        self.submit_turn(sid, text, refs, None)
+    }
+    pub fn submit_composed(
+        self: &Arc<Self>,
+        sid: String,
+        text: String,
+        refs: Vec<String>,
+        picked: Vec<std::path::PathBuf>,
+    ) -> Result<()> {
+        self.submit_turn(sid, text, refs, Some(picked))
+    }
+    fn submit_turn(
+        self: &Arc<Self>,
+        sid: String,
+        text: String,
+        mut refs: Vec<String>,
+        picked: Option<Vec<std::path::PathBuf>>,
+    ) -> Result<()> {
         ensure!(
             !text.trim().is_empty() && text.len() <= 128 * 1024,
             "请输入有效任务（最多 128 KiB）"
@@ -225,19 +249,46 @@ impl Workbench {
         let (tx, mut rx) = mpsc::channel(16);
         let mut inner = self.inner.lock().unwrap();
         ensure!(!inner.running.contains_key(&sid), "会话正在执行");
-        let (adapter, opts) = inner.store.session(&sid)?;
+        let (adapter, mut opts) = inner.store.session(&sid)?;
         let profile = inner.store.profile(&sid)?;
+        opts.provider = profile.as_ref().and_then(|p| p.model.provider.clone());
         let effort = profile.as_ref().and_then(|p| p.model.effort.clone());
         let mut prefix = String::new();
+        let settings = inner.store.settings()?;
+        let controls = if picked.is_some() {
+            crate::directives::Directives::parse(&settings, &text)?
+        } else {
+            Default::default()
+        };
+        let prompt = if picked.is_some() {
+            &controls.prompt
+        } else {
+            &text
+        };
+        let picked = picked.unwrap_or_default();
+        let narrow = controls.read_only() && profile.as_ref().is_none_or(|p| p.model.writable);
         let mut reusable = true;
         let mut read_only = false;
         let track = adapter != "http" && (profile.is_some() || !refs.is_empty());
         let root = opts.cwd.clone();
-        let data = files::prepare(&root, &refs, adapter == "codex")?;
-        let adapter: Arc<dyn Adapter> = if let Some(p) = profile {
+        let data = files::prepare_picked(&root, &refs, &picked, adapter == "codex")?;
+        refs.extend(
+            picked
+                .iter()
+                .filter_map(|f| f.file_name())
+                .map(|n| format!("外部文件:{}", n.to_string_lossy())),
+        );
+        let adapter: Arc<dyn Adapter> = if let Some(mut p) = profile {
             ensure!(p.model.adapter() == adapter, "会话配置与引擎不匹配");
+            if narrow {
+                ensure!(
+                    p.model.engine != Engine::Acp,
+                    "ACP 无法保证只读模式，请切换到 Codex"
+                );
+                p.model.writable = false;
+            }
             read_only = !p.model.writable;
-            let instructions = inner.store.settings()?.instructions(p.bot)?;
+            let instructions = controls.instructions(&settings, p.bot)?;
             if matches!(p.model.engine, Engine::Dsh | Engine::Http) {
                 reusable = false;
                 let mut history = vec![json!({"role":"system","content":instructions})];
@@ -255,18 +306,28 @@ impl Workbench {
                 }
             }
         } else {
+            if controls.bot.is_some() || controls.mode.is_some() || !controls.skills.is_empty() {
+                prefix = format!("{}\n\n用户请求\n", controls.instructions(&settings, 0)?);
+                read_only = controls.read_only();
+            }
             self.adapter(&adapter)?
         };
         let input = Input {
             model: opts.model.clone(),
             effort,
-            text: format!("{prefix}{text}{}", data.text),
+            text: format!("{prefix}{prompt}{}", data.text),
             images: data.images,
             read_only,
         };
         let item = inner.store.begin(&sid, &text, &refs)?;
         inner.running.insert(sid.clone(), tx);
+        // A live writable Codex session cannot be narrowed by just changing
+        // its prompt. Resume in a fresh sandbox for this single read-only turn.
         let mut session = inner.idle.remove(&sid);
+        if narrow {
+            session = None;
+            reusable = false;
+        }
         self.notify();
         drop(inner);
 
@@ -289,10 +350,9 @@ impl Workbench {
                 })
                 .await
                 && !paths.is_empty()
+                && let Err(e) = host.add_outputs(&sid, &item, &paths)
             {
-                if let Err(e) = host.add_outputs(&sid, &item, &paths) {
-                    eprintln!("记录文件变更失败 {e}");
-                }
+                eprintln!("记录文件变更失败 {e}");
             }
             let mut inner = host.inner.lock().unwrap();
             if let Err(e) = inner.store.finish(&sid, &result) {

@@ -47,11 +47,11 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 fn event_reply(r: &mut impl BufRead, id: u64) -> Result<Value> {
     let mut out = Value::Null;
     wire::events(r, &AtomicBool::new(false), |_, s| {
-        if let Ok(m) = serde_json::from_str::<Value>(s) {
-            if m["id"].as_u64() == Some(id) {
-                out = m;
-                return Ok(true);
-            }
+        if let Ok(m) = serde_json::from_str::<Value>(s)
+            && m["id"].as_u64() == Some(id)
+        {
+            out = m;
+            return Ok(true);
         }
         Ok(false)
     })?;

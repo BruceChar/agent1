@@ -15,6 +15,7 @@ fn main() {
     next("initialized");
     let options = next("method");
     if options.contains("model/list") {
+        assert!(options.contains(r#""modelProvider":"lab""#));
         assert!(options.contains(r#""includeHidden":false"#));
         println!(
             "{}",
@@ -30,6 +31,11 @@ fn main() {
             "{}",
             r#"{"id":4,"result":{"config":{"model":"compact","model_reasoning_effort":"low"}}}"#
         );
+        next("modelProvider/list");
+        println!(
+            "{}",
+            r#"{"id":5,"result":{"defaultProviderId":"lab","data":[{"id":"lab","name":"Lab"},{"id":"local","name":"Local"}]}}"#
+        );
         return;
     }
     let fresh = options.contains("thread/start");
@@ -42,6 +48,39 @@ fn main() {
     if !fresh {
         assert!(options.contains("thread/resume") && options.contains("remote-thread"));
         assert!(options.contains("excludeTurns"));
+        if !options.contains(r#""model":"compact""#) {
+            assert!(!writable);
+            println!(
+                "{}",
+                r#"{"id":2,"result":{"thread":{"id":"remote-thread"}}}"#
+            );
+            let prompt = next("turn/start");
+            for fragment in [
+                "计划模式",
+                "source-review",
+                "meeting-notes",
+                "directive-check",
+                "outside-marker",
+            ] {
+                assert!(prompt.contains(fragment), "missing {fragment}");
+            }
+            assert!(
+                !prompt.contains("@研究助手")
+                    && !prompt.contains("/plan")
+                    && !prompt.contains("$meeting-notes")
+            );
+            println!("{}", r#"{"id":3,"result":{"turn":{"id":"t1"}}}"#);
+            println!(
+                "{}",
+                r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"plan","text":"planned"}}}"#
+            );
+            println!(
+                "{}",
+                r#"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}"#
+            );
+            return;
+        }
+        assert!(options.contains(r#""modelProvider":"lab""#));
         assert!(options.contains(r#""model":"compact""#));
     }
     println!(

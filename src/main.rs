@@ -52,10 +52,10 @@ fn executable(path: PathBuf) -> Result<PathBuf> {
     if path.components().count() > 1 {
         return Ok(path.canonicalize()?);
     }
-    if path == std::path::Path::new("codex") {
-        if let Ok(bin) = agent::executable("", "codex") {
-            return Ok(bin);
-        }
+    if path == std::path::Path::new("codex")
+        && let Ok(bin) = agent::executable("", "codex")
+    {
+        return Ok(bin);
     }
     #[cfg(target_os = "macos")]
     if path == std::path::Path::new("codex") {
