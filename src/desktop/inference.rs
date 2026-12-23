@@ -15,15 +15,6 @@ pub(super) enum Field {
     Effort,
 }
 
-#[derive(Default)]
-pub(super) struct Catalog {
-    source: Option<(PathBuf, String, Option<String>)>,
-    generation: u64,
-    loading: bool,
-    error: Option<String>,
-    pub(super) data: ModelCatalog,
-}
-
 fn effort_name(value: &str) -> &str {
     match value {
         "none" => "关闭",
@@ -39,6 +30,48 @@ fn effort_name(value: &str) -> &str {
     }
 }
 
+fn resolved_effort(data: &ModelCatalog, choice: &Inference) -> Option<String> {
+    let entry = data.find(&choice.model);
+    choice
+        .effort
+        .clone()
+        .or_else(|| {
+            data.configured_effort
+                .clone()
+                .filter(|e| entry.is_none_or(|m| m.efforts.contains(e)))
+        })
+        .or_else(|| entry.and_then(|m| m.default_effort.clone()))
+}
+
+fn provider_name<'a>(data: &'a ModelCatalog, id: &'a str) -> &'a str {
+    data.providers
+        .iter()
+        .find(|(key, _)| key == id)
+        .map_or(id, |(_, name)| name)
+}
+
+fn caption(data: &ModelCatalog, choice: &Inference) -> String {
+    let model = data
+        .find(&choice.model)
+        .map(|entry| entry.name.as_str())
+        .or_else(|| (!choice.model.is_empty()).then_some(choice.model.as_str()))
+        .or_else(|| data.default_model())
+        .unwrap_or("选择模型");
+    let mut text = match choice
+        .provider
+        .as_deref()
+        .or(data.default_provider.as_deref())
+    {
+        Some(id) if id != "openai" => format!("{} · {model}", provider_name(data, id)),
+        _ => model.to_owned(),
+    };
+    if let Some(e) = resolved_effort(data, choice) {
+        text.push_str("  ");
+        text.push_str(effort_name(&e));
+    }
+    text
+}
+
 impl Desk {
     pub(super) fn selection(&self) -> Inference {
         if self.current.is_none()
@@ -48,87 +81,29 @@ impl Desk {
         }
         self.model().inference()
     }
-    pub(super) fn load_catalog(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.view != Page::Chat || self.model().engine != Engine::Codex {
-            return;
-        }
-        let provider = self
-            .pending_choice
-            .as_ref()
-            .map(|v| v.provider.clone())
-            .unwrap_or_else(|| self.selection().provider);
-        let bin = &self.model().bin;
-        let root = &self.state.root;
-        if !force
-            && self
-                .catalog
-                .source
-                .as_ref()
-                .is_some_and(|(path, exe, p)| path == root && exe == bin && *p == provider)
-        {
-            return;
-        }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let host = self.host.clone();
-        let (root, bin) = (root.clone(), bin.clone());
-        let generation = self.catalog.generation + 1;
-        self.catalog = Catalog {
-            source: Some((root.clone(), bin.clone(), provider.clone())),
-            generation,
-            loading: true,
-            ..Default::default()
-        };
-        let task =
-            runtime.spawn(async move { host.codex_models(&root, &bin, provider.as_deref()).await });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |d, cx| {
-                if d.catalog.generation != generation {
-                    return;
-                }
-                d.catalog.loading = false;
-                match result {
-                    Ok(Ok(data)) => d.catalog.data = data,
-                    Ok(Err(e)) => d.catalog.error = Some(e.to_string()),
-                    Err(e) => d.catalog.error = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
     fn selected_id_or_default(&self, choice: &Inference) -> String {
         if !choice.model.is_empty() || self.model().engine != Engine::Codex {
             return choice.model.clone();
         }
         self.catalog
+            .view()
             .data
             .default_model()
             .unwrap_or_default()
             .to_string()
     }
     fn active_effort(&self, choice: &Inference) -> Option<String> {
-        let catalog = &self.catalog.data;
-        let entry = catalog.find(&choice.model);
-        choice
-            .effort
-            .clone()
-            .or_else(|| {
-                catalog
-                    .configured_effort
-                    .clone()
-                    .filter(|e| entry.is_none_or(|m| m.efforts.contains(e)))
-            })
-            .or_else(|| entry.and_then(|m| m.default_effort.clone()))
+        resolved_effort(&self.catalog.view().data, choice)
     }
     pub(super) fn codex_defaults(&self) -> Option<Inference> {
         // A resumed Codex thread can retain its previous turn's overrides.
         // Send the resolved defaults explicitly when the user requests a reset.
         Some(Inference {
-            provider: self.catalog.source.as_ref().and_then(|s| s.2.clone()),
-            model: self.catalog.data.default_model()?.to_owned(),
+            provider: self
+                .pending_choice
+                .as_ref()
+                .and_then(|c| c.provider.clone()),
+            model: self.catalog.view().data.default_model()?.to_owned(),
             effort: self.active_effort(&Inference::default()),
         })
     }
@@ -141,7 +116,7 @@ impl Desk {
             return old;
         }
         let effort = if self.model().engine == Engine::Codex {
-            self.catalog.data.find(&id).and_then(|m| {
+            self.catalog.view().data.find(&id).and_then(|m| {
                 old.effort
                     .filter(|e| m.efforts.contains(e))
                     .or_else(|| m.default_effort.clone())
@@ -160,7 +135,7 @@ impl Desk {
         choice.validate(engine)?;
         if let Some(e) = &choice.effort
             && engine == Engine::Codex
-            && let Some(entry) = self.catalog.data.find(&choice.model)
+            && let Some(entry) = self.catalog.view().data.find(&choice.model)
         {
             ensure!(entry.efforts.contains(e), "当前模型不支持该推理深度");
         }
@@ -178,20 +153,16 @@ impl Desk {
     }
 
     fn provider_label(&self, choice: &Inference) -> String {
-        let data = &self.catalog.data;
+        let data = self.catalog.providers();
         if self.model().engine == Engine::Http {
             return "兼容 API".into();
         }
-        let id = choice.provider.as_ref().or(data.default_provider.as_ref());
-        if let Some(id) = id {
-            data.providers
-                .iter()
-                .find(|(key, _)| key == id)
-                .map(|(_, name)| name.clone())
-                .unwrap_or_else(|| id.clone())
-        } else {
-            "Codex 默认".into()
-        }
+        choice
+            .provider
+            .as_deref()
+            .or(data.default_provider.as_deref())
+            .map(|id| provider_name(data, id).to_owned())
+            .unwrap_or_else(|| "Codex 默认".into())
     }
 
     fn preview_provider(&mut self, provider: Option<String>, cx: &mut Context<Self>) {
@@ -223,12 +194,13 @@ impl Desk {
             self.notice = e.to_string();
             return;
         }
+        self.catalog.apply();
         self.pending_choice = None;
         self.composer.update(cx, |v, cx| v.focus(w, cx));
     }
     fn model_name(&self, choice: &Inference) -> String {
         if self.model().engine == Engine::Codex
-            && let Some(entry) = self.catalog.data.find(&choice.model)
+            && let Some(entry) = self.catalog.view().data.find(&choice.model)
         {
             return entry.name.clone();
         }
@@ -246,7 +218,7 @@ impl Desk {
             .clone()
             .unwrap_or_else(|| self.selection());
         let codex = self.model().engine == Engine::Codex;
-        let data = &self.catalog.data;
+        let data = &self.catalog.view().data;
         let active = self.active_effort(&choice);
         let current = self.selected_id_or_default(&choice);
         let mut body = col().text_size(px(13.)).text_color(rgb(INK)).gap(px(3.));
@@ -295,14 +267,15 @@ impl Desk {
             .gap(px(1.))
             .max_h(px(157.))
             .overflow_y_scroll();
-        if codex && self.catalog.loading {
+        if codex && self.catalog.view().loading {
             choices = choices.child(label("正在获取可用模型…").p_2());
-        } else if let Some(error) = self.catalog.error.as_ref().filter(|_| codex) {
-            choices = choices.child(label(error.clone()).p_2());
+        } else if let Some(issue) = self.catalog.view().issue.filter(|_| codex) {
+            choices = choices.child(label(issue.hint()).p_2().whitespace_normal());
         }
         match self.section {
             Field::Provider => {
                 if codex {
+                    let data = self.catalog.providers();
                     let now = choice.provider.as_ref().or(data.default_provider.as_ref());
                     let mut providers = data.providers.clone();
                     if let Some(id) = now
@@ -310,7 +283,7 @@ impl Desk {
                     {
                         providers.insert(0, (id.clone(), id.clone()));
                     }
-                    if providers.is_empty() && !self.catalog.loading {
+                    if providers.is_empty() && !self.catalog.view().loading {
                         choices = choices.child(label("使用本机 Codex 默认提供商").p_2());
                     }
                     for (i, (id, name)) in providers.into_iter().enumerate() {
@@ -434,7 +407,7 @@ impl Desk {
                             .when(checked, |d| d.child(symbol(I::Check))),
                         );
                     }
-                } else if !self.catalog.loading {
+                } else if !self.catalog.view().loading {
                     choices = choices.child(label("当前模型没有可选的推理等级").p_2());
                 }
             }
@@ -509,7 +482,13 @@ impl Desk {
                             s.pending_choice = Some(s.choose_model(id));
                         }
                     }
-                    if !s.catalog.loading || s.model().engine != Engine::Codex {
+                    if s.model().engine == Engine::Codex && s.catalog.view().loading {
+                        s.notice = "正在读取模型列表，请稍候。".into();
+                    } else if s.model().engine == Engine::Codex
+                        && let Some(issue) = s.catalog.view().issue.filter(|i| i.blocks_send())
+                    {
+                        s.notice = issue.hint().into();
+                    } else {
                         s.apply_panel(w, cx);
                     }
                 })
@@ -531,16 +510,12 @@ impl Desk {
             ));
         }
         let choice = self.selection();
-        let name = self.model_name(&choice);
-        let level = if engine == Engine::Codex {
-            self.active_effort(&choice)
+        let caption = if let Some(active) = self.active_catalog() {
+            caption(&active.data, &choice)
+        } else if choice.model.is_empty() {
+            "选择模型".into()
         } else {
-            None
-        };
-        let caption = if let Some(e) = level {
-            format!("{name}  {}", effort_name(&e))
-        } else {
-            name
+            choice.model
         };
         if self.running() {
             return bar.child(label(caption).truncate().max_w(px(176.)));
@@ -553,7 +528,7 @@ impl Desk {
                 div()
                     .debug_selector(|| "inference-trigger".into())
                     .min_w_0()
-                    .max_w(px(190.))
+                    .max_w(px(232.))
                     .truncate()
                     .text_size(px(13.))
                     .text_color(rgb(0x505050))
@@ -579,6 +554,7 @@ impl Desk {
                             s.load_catalog(false, cx);
                         } else {
                             s.pending_choice = None;
+                            s.catalog.discard();
                             s.load_catalog(false, cx);
                         }
                         cx.notify();
@@ -586,5 +562,31 @@ impl Desk {
                 })
                 .when(open, |p| p.child(self.inference_panel(cx))),
         )
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::{Inference, ModelCatalog, caption};
+
+    #[test]
+    fn show_custom_provider_and_keep_openai_compact() {
+        let data = ModelCatalog {
+            providers: vec![("local".into(), "Loopback".into())],
+            default_provider: Some("local".into()),
+            configured_model: Some("GPT-5".into()),
+            configured_effort: Some("high".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            caption(&data, &Inference::default()),
+            "Loopback · GPT-5  高"
+        );
+        let choice = Inference {
+            provider: Some("openai".into()),
+            model: "GPT-5".into(),
+            effort: Some("low".into()),
+        };
+        assert_eq!(caption(&data, &choice), "GPT-5  低");
     }
 }

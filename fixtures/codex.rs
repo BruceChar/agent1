@@ -15,6 +15,25 @@ fn main() {
     next("initialized");
     let options = next("method");
     if options.contains("model/list") {
+        if !options.contains("modelProvider") {
+            println!("{}", r#"{"id":2,"result":{"data":[]}}"#);
+            next("config/read");
+            println!(
+                "{}",
+                r#"{"id":3,"result":{"config":{"model_provider":"openai"}}}"#
+            );
+            next("modelProvider/list");
+            println!(
+                "{}",
+                r#"{"id":4,"result":{"defaultProviderId":"openai","data":[]}}"#
+            );
+            assert!(next("account/read").contains(r#""refreshToken":false"#));
+            println!(
+                "{}",
+                r#"{"id":5,"result":{"requiresOpenaiAuth":true,"account":null}}"#
+            );
+            return;
+        }
         assert!(options.contains(r#""modelProvider":"lab""#));
         assert!(options.contains(r#""includeHidden":false"#));
         println!(

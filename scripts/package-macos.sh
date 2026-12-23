@@ -2,8 +2,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 mode=release
-if [ "${1:-}" = --preview ]; then
-  mode=debug
+universal=false
+for option in "$@"; do
+  case "$option" in
+    --preview) mode=debug ;;
+    --universal) universal=true ;;
+    *) echo "Usage: $0 [--preview] [--universal]" >&2; exit 2 ;;
+  esac
+done
+if [ "$mode" = debug ]; then
   cargo build --locked --bin agent-one
 else
   cargo build --locked --release --bin agent-one
@@ -12,7 +19,7 @@ root="${CARGO_TARGET_DIR:-target}"
 target="$root/$mode"
 app="$target/Agent One.app"
 mkdir -p "$app/Contents/MacOS"
-if [ "${2:-}" = --universal ]; then
+if [ "$universal" = true ]; then
   case "$(uname -m)" in
     x86_64) other=aarch64-apple-darwin ;;
     arm64) other=x86_64-apple-darwin ;;

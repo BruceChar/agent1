@@ -18,6 +18,8 @@ pub struct ModelCatalog {
     /// Only carry identifiers and display names into the UI, never auth settings.
     pub providers: Vec<(String, String)>,
     pub default_provider: Option<String>,
+    /// Set only for an explicit signed-out response from the default OpenAI provider.
+    pub login_required: bool,
     pub configured_model: Option<String>,
     pub configured_effort: Option<String>,
 }
@@ -170,6 +172,18 @@ impl Adapter for Codex {
         if provider.is_some() && provider != models.default_provider.as_deref() {
             models.configured_model = None;
             models.configured_effort = None;
+        } else if models.default_provider.as_deref() == Some("openai") {
+            // The account response may contain personal data. Keep only this
+            // bit, never refresh credentials, and tolerate older app-servers.
+            if let Ok(Ok(status)) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                rpc.call("account/read", json!({"refreshToken":false})),
+            )
+            .await
+            {
+                models.login_required = status["requiresOpenaiAuth"] == true
+                    && status.get("account").is_some_and(Value::is_null);
+            }
         }
         Ok(models)
     }
