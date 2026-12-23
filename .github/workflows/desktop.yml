@@ -1,7 +1,7 @@
 name: Desktop
 on:
   push:
-    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout, codex/desktop-readiness]
+    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout, codex/desktop-readiness, codex/conversation-answers]
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,6 +46,23 @@ jobs:
           restore-keys: gpui-${{ runner.os }}-${{ runner.arch }}-
       - name: Run workspace tests
         run: cargo +stable test --workspace --locked
+      - name: Identify Rust compiler
+        id: compiler
+        shell: bash
+        run: echo "commit=$(rustc +stable -vV | awk '/^commit-hash:/ {print $2}' | tr -d '\r')" >> "$GITHUB_OUTPUT"
+      - name: Cache compiled release dependencies for both Mac architectures and Windows
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/release/deps
+            target/release/.fingerprint
+            target/aarch64-apple-darwin/release/deps
+            target/aarch64-apple-darwin/release/.fingerprint
+            !target/**/release/.fingerprint/agent-one-*
+            !target/**/release/.fingerprint/agent-adapter-*
+            !target/**/release/deps/*agent_one-*
+            !target/**/release/deps/*agent_adapter-*
+          key: native-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.commit }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/adapter/Cargo.toml') }}
       - name: Build desktop application
         run: cargo +stable build --release --locked --bin agent-one
       - name: Windows native window smoke test

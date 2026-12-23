@@ -1,4 +1,5 @@
 use agent_one::{agent, domain::*, files, mcp, wire, workbench::Workbench};
+mod answers;
 mod bridge;
 mod catalog;
 mod commands;
@@ -101,6 +102,7 @@ struct Desk {
     composer: Entity<InputState>,
     _input_subscriptions: [Subscription; 2],
     history: ScrollHandle,
+    answers: answers::Cache,
     sidebar: bool,
     pending_choice: Option<Inference>,
     section: inference::Field,
@@ -252,6 +254,7 @@ impl Desk {
             composer,
             _input_subscriptions: [sub, Self::completion_keys(w, cx)],
             history: ScrollHandle::new(),
+            answers: Default::default(),
             sidebar: true,
             pending_choice: None,
             section: Default::default(),
