@@ -1,6 +1,6 @@
 //! Protocol-neutral boundary between the workbench and local coding agents.
 mod acp;
-pub mod app_server;
+mod app_server;
 mod codex;
 mod rpc;
 
