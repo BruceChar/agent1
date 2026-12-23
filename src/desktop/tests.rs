@@ -466,6 +466,18 @@ fn with_session(
 }
 
 #[test]
+fn agent_one_logo_moves_to_the_title_when_the_sidebar_is_hidden() -> Result<()> {
+    with_answer("你好", |ui, _| {
+        let logo = ui.debug_bounds("agent-one-logo").expect("sidebar logo");
+        assert!(logo.bottom() <= ui.debug_bounds("new").unwrap().top());
+        click(ui, "sidebar");
+        let compact = ui.debug_bounds("agent-one-logo").expect("title logo");
+        assert!(compact.left() >= ui.debug_bounds("forward").unwrap().right());
+        assert!(compact.bottom() <= logo.top());
+    })
+}
+
+#[test]
 fn copy_code_and_original_markdown_from_rendered_table_and_code() -> Result<()> {
     let source = "## 方案\n\n| 方案 | 延迟 |\n| --- | --- |\n| **A** | 5 ms |\n\n```rust\n    run(\"测试\");\n```\n";
     with_answer(source, |ui, _| {
