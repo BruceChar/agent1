@@ -67,8 +67,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           app="target/debug/Agent One.app/Contents/MacOS/agent-one"
-          lipo -verify_arch x86_64 arm64 "$app"
-          lipo -info "$app"
+          lipo "$app" -info
+          lipo "$app" -verify_arch x86_64 arm64
           python3 scripts/check-bundle.py "$app"
           devices=$(xcrun swift -e 'import Metal; print(MTLCopyAllDevices().count)')
           echo "Metal devices on runner: $devices"
