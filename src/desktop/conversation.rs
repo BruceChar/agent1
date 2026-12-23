@@ -60,7 +60,7 @@ impl Desk {
         if self.current.is_some_and(|i| self.state.threads[i].archived) {
             return;
         }
-        if self.busy.is_some() || self.running() {
+        if self.busy.is_some() {
             self.notice = "请等待当前任务完成".into();
             cx.notify();
             return;
@@ -315,10 +315,30 @@ impl Desk {
         let mut right = self.inference_bar(row().gap(px(2.)), cx);
         let active = self.busy.is_some() || self.running();
         let empty = self.composer.read(cx).value().trim().is_empty();
+        if self.running() && !empty && self.busy.is_none() {
+            right = right.child(btn("queue-send", "排队", None, false, cx, |s, w, cx| {
+                s.send(w, cx)
+            }));
+        }
         let send = if active {
-            btn("stop", "", None, false, cx, |s, _, _| s.stop("已停止"))
-                .child(div().size(px(11.)).rounded(px(2.)).bg(rgb(WHITE)))
-                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("停止").build(w, cx))
+            let target = self.current.filter(|_| self.busy.is_none()).and_then(|i| {
+                let t = &self.state.threads[i];
+                Some((t.id.clone(), t.turns.last()?.id.clone()))
+            });
+            btn("stop", "", None, false, cx, move |s, _, _| {
+                if let Some((sid, key)) = &target {
+                    if let Err(e) =
+                        s.host
+                            .control_request(sid, Some(key), agent_adapter::Control::Cancel)
+                    {
+                        s.notice = e.to_string();
+                    }
+                } else {
+                    s.stop("已停止");
+                }
+            })
+            .child(div().size(px(11.)).rounded(px(2.)).bg(rgb(WHITE)))
+            .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("停止").build(w, cx))
         } else {
             let tip = if !configured {
                 "配置模型"
@@ -462,6 +482,7 @@ impl Desk {
                         )),
                 )
             })
+            .when_some(self.task_queue(cx), |d, q| d.child(q))
             .child(composer)
             .child(footer)
             .when(self.current.is_none(), |d| d.child(div().h(px(34.))))

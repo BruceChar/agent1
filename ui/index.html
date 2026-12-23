@@ -68,11 +68,13 @@
         <div class="location"><svg><use href="#icon-folder"/></svg><span id="path"></span></div>
       </div>
       <div id="compose-area">
+        <div id="queue" aria-label="任务队列" hidden></div>
         <div id="composer">
           <textarea rows="3" id="prompt" placeholder="描述任务，或询问项目中的代码…" aria-label="任务"></textarea>
           <div class="bar">
             <label class="select"><svg><use href="#icon-terminal"/></svg><select id="agent" aria-label="Agent"></select><svg><use href="#icon-down"/></svg></label>
             <button id="model" class="plain"><svg><use href="#icon-box"/></svg><span>默认模型</span><svg><use href="#icon-down"/></svg></button>
+            <button id="stop" title="停止本轮" aria-label="停止本轮" hidden><svg><use href="#icon-stop"/></svg></button>
             <button id="submit" title="发送 (Enter)" disabled><svg><use href="#icon-send"/></svg></button>
           </div>
         </div>

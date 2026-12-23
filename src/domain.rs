@@ -89,6 +89,10 @@ pub struct Thread {
     pub archived: bool,
     pub running: bool,
     pub waiting: bool,
+    #[serde(skip)]
+    pub queued: usize,
+    #[serde(skip)]
+    pub pending: Vec<crate::scheduler::Pending>,
     pub model: Model,
     #[serde(default)]
     pub root: PathBuf,

@@ -9,6 +9,7 @@ mod explorer;
 mod forms;
 mod inference;
 mod manager;
+mod queue;
 mod shell;
 use conversation::Draft;
 use forms::Form;
@@ -89,7 +90,7 @@ struct Desk {
     host: Arc<Workbench>,
     state: Workspace,
     dir: PathBuf,
-    jobs: Vec<(String, usize)>,
+    jobs: Vec<(agent_one::scheduler::Receipt, usize)>,
     revision: u64,
     order: Vec<usize>,
     show_archived: bool,

@@ -21,6 +21,7 @@ use crate::{
     workbench::Workbench,
 };
 
+mod scheduling;
 struct TestAgent;
 struct TestSession(String);
 

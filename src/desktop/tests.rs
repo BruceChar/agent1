@@ -425,6 +425,16 @@ fn with_answer(
     }
     store.finish(&sid, &Ok(agent_adapter::Outcome::Cancelled))?;
     let host = Workbench::new(store, vec![]);
+    with_session(&temp, host, sid, check)
+}
+
+fn with_session(
+    temp: &tempfile::TempDir,
+    host: std::sync::Arc<Workbench>,
+    sid: String,
+    check: impl FnOnce(&mut gpui::VisualTestContext, gpui::Entity<Desk>),
+) -> Result<()> {
+    let root = temp.path().canonicalize()?;
     let mut app = TestAppContext::single();
     app.update(|cx| {
         gpui_component::init(cx);
@@ -535,5 +545,103 @@ fn finish_follows_only_readers_at_the_bottom() -> Result<()> {
                 });
             });
         }
+    })
+}
+
+#[test]
+fn queue_remove_stop_resume_and_approve_by_mouse() -> Result<()> {
+    use agent_adapter::{
+        Adapter, AgentSession, Control, Descriptor, Emit, Event, OpenSession, Outcome,
+    };
+    use agent_one::scheduler::State;
+    use async_trait::async_trait;
+    use std::{sync::Arc, time::Duration};
+
+    struct Fixture;
+    #[async_trait]
+    impl Adapter for Fixture {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor {
+                id: "fixture",
+                name: "Fixture",
+                model_selection: false,
+                access: "none",
+            }
+        }
+        async fn open(&self, _: OpenSession) -> Result<Box<dyn AgentSession>> {
+            Ok(Box::new(Fixture))
+        }
+    }
+    #[async_trait]
+    impl AgentSession for Fixture {
+        fn remote_id(&self) -> &str {
+            "fixture"
+        }
+        async fn prompt(
+            &mut self,
+            text: String,
+            rx: &mut tokio::sync::mpsc::Receiver<Control>,
+            emit: Emit<'_>,
+        ) -> Result<Outcome> {
+            emit(Event::Permission {
+                request: text,
+                title: "test".into(),
+                detail: "demo".into(),
+                can_allow: true,
+            })?;
+            Ok(match rx.recv().await {
+                Some(Control::Decide { allow: true, .. }) => Outcome::Completed,
+                _ => Outcome::Cancelled,
+            })
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let _enter = rt.enter();
+    let temp = tempfile::tempdir()?;
+    let host = Workbench::new(
+        Store::new(Connection::open_in_memory()?)?,
+        vec![Arc::new(Fixture)],
+    );
+    let sid = host.create(&host.add_project(temp.path())?, "fixture", None)?;
+    let first = host.send(sid.clone(), "first".into(), None)?.request_id;
+    let wait = |key: &str| {
+        rt.block_on(host.wait_request(&sid, key, Duration::from_secs(3)))
+            .unwrap()
+            .task
+            .state
+    };
+    assert_eq!(wait(&first), State::Waiting);
+    with_session(&temp, host.clone(), sid.clone(), |ui, desk| {
+        let refresh = |ui: &mut gpui::VisualTestContext| {
+            ui.update(|_, app| desk.update(app, |s, cx| s.refresh(cx)))
+        };
+        for text in ["remove this", "second"] {
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| {
+                    s.composer
+                        .update(cx, |field, cx| field.set_value(text, w, cx));
+                    cx.notify();
+                })
+            });
+            click(ui, "queue-send");
+        }
+        assert_eq!(host.threads(None).unwrap()[0].queued, 2);
+        click(ui, "queue-remove-0");
+        let pending = host.threads(Some(&sid)).unwrap().remove(0).pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].text, "second");
+        let second = &pending[0].request_id;
+        click(ui, "stop");
+        assert_eq!(wait(second), State::Paused);
+        refresh(ui);
+        click(ui, "queue-resume");
+        assert_eq!(wait(second), State::Waiting);
+        refresh(ui);
+        click(ui, "approval-1-0-true");
+        assert_eq!(wait(second), State::Completed);
+        assert_eq!(wait(&first), State::Cancelled);
+        assert_eq!(host.threads(None).unwrap()[0].queued, 0);
     })
 }

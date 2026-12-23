@@ -46,6 +46,14 @@ cargo run --locked -- .
 | 搜索项目与会话 | Ctrl + K | ⌘ + K |
 | 显示或隐藏侧栏 | Ctrl + B | ⌘ + B |
 
+### 并行任务与恢复
+
+在不同会话里分别发送任务即可并行执行。两项任务都需要修改同一仓库时，先给每项任务创建独立工作树，避免互相覆盖。
+
+同一会话运行时，在输入框写好下一条文字任务，点「排队」。最多排队 16 条，按顺序执行。可在输入框上方移除未开始的任务。附件请等队列结束后再发送。遇到审批时，打开标有「待审批」的会话，核对内容后决定是否允许本次操作。
+
+停止、失败或重启会暂停剩余队列。先核对已执行的操作，移除不需要的任务，再点「继续队列」。中断的回合保留已有回复，可点击「重新编辑」后另行发送。程序调用、回执及按任务 ID 等待结果见[本地调度接口](docs/local-runtime.md)。
+
 ### 在输入框中使用指令
 
 | 输入 | 效果 |
@@ -90,7 +98,8 @@ cargo run --locked -- .
 | 位置 | 职责 |
 | --- | --- |
 | [crates/adapter](crates/adapter/src/lib.rs) | Rust 契约、Codex 与 ACP 协议、stdio 传输 |
-| [src/workbench.rs](src/workbench.rs) | 调度、会话复用、取消和审批路由 |
+| [src/workbench.rs](src/workbench.rs)、[dispatch.rs](src/workbench/dispatch.rs) | 工作区、任务调度、会话复用、取消和审批路由 |
+| [scheduler.rs](src/scheduler.rs)、[requests.rs](src/store/requests.rs) | 任务回执、等待状态、队列和重启恢复 |
 | [src/store.rs](src/store.rs) | SQLite 持久化、消息合并和状态快照 |
 | [src/git.rs](src/git.rs) | Git 状态、差异与工作树 |
 | [src/api.rs](src/api.rs) | Axum 本机 API 与静态资源 |

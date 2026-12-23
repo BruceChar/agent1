@@ -82,15 +82,15 @@ impl Desk {
             return;
         }
         let root = self.state.root.clone();
-        let target = self.dir.join("worktrees").join(id());
+        let data = self.dir.clone();
         self.vcs.pending = true;
         self.vcs.notice = "正在从 HEAD 创建工作树…".into();
         let request = self.vcs.request.clone();
         let host = self.host.clone();
         let task = tokio::spawn(async move {
-            git::worktree(&root, &target, &branch).await?;
-            host.add_project(&target)?;
-            Ok::<_, anyhow::Error>(target)
+            host.create_worktree(&root, &data, &branch)
+                .await
+                .map(|(_, path)| path)
         });
         cx.spawn_in(w, async move |weak, cx| {
             let result = task.await;
