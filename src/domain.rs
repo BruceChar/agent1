@@ -83,6 +83,8 @@ pub struct Turn {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Thread {
+    #[serde(default)]
+    pub updated: i64,
     pub id: String,
     pub archived: bool,
     pub running: bool,
@@ -114,6 +116,8 @@ pub struct Model {
     #[serde(default)]
     pub writable: bool,
     pub endpoint: String,
+    #[serde(default)]
+    pub provider: Option<String>,
     pub model: String,
     #[serde(default)]
     pub effort: Option<String>,
@@ -121,6 +125,8 @@ pub struct Model {
 }
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
 pub struct Inference {
+    #[serde(default)]
+    pub provider: Option<String>,
     pub model: String,
     pub effort: Option<String>,
 }
@@ -141,6 +147,17 @@ impl Inference {
             engine == Engine::Codex || !self.model.is_empty(),
             "模型名称不能为空"
         );
+        if let Some(provider) = &self.provider {
+            ensure!(
+                engine == Engine::Codex
+                    && !provider.is_empty()
+                    && provider.len() <= 128
+                    && !provider
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace()),
+                "提供商标识无效"
+            );
+        }
         if let Some(effort) = &self.effort {
             ensure!(
                 engine == Engine::Codex
@@ -157,12 +174,14 @@ impl Inference {
 impl Model {
     pub fn inference(&self) -> Inference {
         Inference {
+            provider: self.provider.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
         }
     }
     pub fn apply_inference(&mut self, choice: Inference) -> Result<()> {
         choice.validate(self.engine)?;
+        self.provider = choice.provider;
         self.model = choice.model;
         self.effort = choice.effort;
         Ok(())

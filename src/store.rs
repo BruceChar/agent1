@@ -107,6 +107,7 @@ impl Store {
             let opts = OpenSession {
                 cwd: PathBuf::from(r.get::<_, String>(1)?),
                 resume: r.get(2)?,
+                provider: None,
                 model: r.get(3)?,
             };
             Ok((r.get(0)?, opts))
@@ -367,7 +368,7 @@ impl Store {
         running: impl Fn(&str) -> bool,
     ) -> Result<Vec<Thread>> {
         let mut rows=self.0.prepare("SELECT s.id,s.title,p.path,s.archived,s.adapter,s.model,f.body,
-            EXISTS(SELECT 1 FROM messages WHERE session=s.id AND kind='permission' AND status='pending')
+            EXISTS(SELECT 1 FROM messages WHERE session=s.id AND kind='permission' AND status='pending'),coalesce(s.updated,0)
             FROM sessions s JOIN projects p ON s.project=p.id LEFT JOIN session_profiles f ON f.session=s.id
             ORDER BY s.updated DESC,s.rowid DESC")?;
         let mut sessions = vec![];
@@ -398,6 +399,7 @@ impl Store {
                 vec![]
             };
             sessions.push(Thread {
+                updated: r.get(8)?,
                 id,
                 name: r.get(1)?,
                 root: PathBuf::from(r.get::<_, String>(2)?),

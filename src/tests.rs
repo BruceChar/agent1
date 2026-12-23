@@ -231,6 +231,7 @@ fn inference_compatibility_and_engine_scope() -> Result<()> {
     let mut state: Workspace = serde_json::from_value(old)?;
     assert!(state.chat_choice.is_none() && state.model.effort.is_none());
     let choice = Inference {
+        provider: None,
         model: "primary".into(),
         effort: Some("high".into()),
     };
@@ -248,6 +249,7 @@ fn inference_compatibility_and_engine_scope() -> Result<()> {
     assert!(state.model.apply_inference(choice).is_err());
     assert!(state.model.apply_inference(Inference::default()).is_err());
     state.model.apply_inference(Inference {
+        provider: None,
         model: "local/model".into(),
         effort: None,
     })?;
@@ -285,7 +287,15 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
     };
     let host = open()?;
     let project = host.add_project(&root)?;
-    let catalog = host.codex_models(&root, "").await?;
+    let catalog = host.codex_models(&root, "", Some("lab")).await?;
+    assert_eq!(catalog.default_provider.as_deref(), Some("lab"));
+    assert_eq!(
+        catalog.providers,
+        [
+            ("lab".to_owned(), "Lab".to_owned()),
+            ("local".to_owned(), "Local".to_owned())
+        ]
+    );
     assert_eq!(catalog.options.len(), 2);
     assert_eq!(catalog.default_model(), Some("compact"));
     assert_eq!(catalog.configured_effort.as_deref(), Some("low"));
@@ -319,6 +329,7 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
     let output = crate::files::export(&root, &t.turns[0].answer)?;
     host.add_outputs(&sid, &t.turns[0].id, &[output.clone(), output.clone()])?;
     let choice = |model: &str, effort: &str| Inference {
+        provider: (model == "compact").then(|| "lab".into()),
         model: model.into(),
         effort: Some(effort.into()),
     };
@@ -381,6 +392,26 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
     assert_eq!(t.turns[0].events[0]["status"], "allowed");
     assert_eq!(t.turns[0].outputs, ["result.md"]);
     assert_eq!(fs::read_to_string(root.join("result.md"))?, "approved");
+    let picked = dir.path().join("outside.md");
+    fs::write(&picked, "outside-marker")?;
+    let prompt = "@研究助手 /plan $meeting-notes directive-check";
+    host.submit_composed(
+        writable.clone(),
+        prompt.into(),
+        vec![],
+        vec![picked.canonicalize()?],
+    )?;
+    wait(&host, &writable, false).await;
+    let t = host
+        .threads(Some(&writable))?
+        .into_iter()
+        .find(|t| t.id == writable)
+        .unwrap();
+    assert!(t.model.writable);
+    assert_eq!(t.bot, 1);
+    assert_eq!(t.turns[1].question, prompt);
+    assert_eq!(t.turns[1].references, ["外部文件:outside.md"]);
+    assert_eq!(t.turns[1].answer, "planned");
     Ok(())
 }
 
@@ -448,6 +479,7 @@ exec codex "$@"
         let opts = OpenSession {
             cwd: repo.canonicalize()?,
             resume: resume.clone(),
+            provider: None,
             model: None,
         };
         let mut agent = tokio::time::timeout(Duration::from_secs(20), adapter.open(opts)).await??;

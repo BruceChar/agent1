@@ -1,6 +1,7 @@
 //! Shared application services used directly by the native client and optional web host.
 pub mod agent;
 pub mod api;
+pub mod directives;
 pub mod domain;
 pub mod dsh;
 mod engines;

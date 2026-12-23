@@ -24,6 +24,7 @@ pub struct Descriptor {
 pub struct OpenSession {
     pub cwd: PathBuf,
     pub resume: Option<String>,
+    pub provider: Option<String>,
     pub model: Option<String>,
 }
 
@@ -67,7 +68,11 @@ pub type Emit<'a> = &'a (dyn Fn(Event) -> Result<()> + Sync);
 pub trait Adapter: Send + Sync {
     fn descriptor(&self) -> Descriptor;
     async fn open(&self, options: OpenSession) -> Result<Box<dyn AgentSession>>;
-    async fn models(&self, _cwd: &std::path::Path) -> Result<ModelCatalog> {
+    async fn models(
+        &self,
+        _cwd: &std::path::Path,
+        _provider: Option<&str>,
+    ) -> Result<ModelCatalog> {
         anyhow::bail!("该引擎自行管理模型")
     }
     /// A client can narrow the sandbox for unattended work. Unsupported adapters fail closed.

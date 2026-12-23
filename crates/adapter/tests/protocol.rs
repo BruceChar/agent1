@@ -30,6 +30,7 @@ fn opts(dir: &TempDir) -> OpenSession {
     OpenSession {
         cwd: dir.path().to_owned(),
         resume: None,
+        provider: None,
         model: None,
     }
 }

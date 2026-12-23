@@ -7,15 +7,17 @@ use gpui_component::{
     popover::Popover,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Picker {
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Field {
+    Provider,
+    #[default]
     Model,
     Effort,
 }
 
 #[derive(Default)]
 pub(super) struct Catalog {
-    source: Option<(PathBuf, String)>,
+    source: Option<(PathBuf, String, Option<String>)>,
     generation: u64,
     loading: bool,
     error: Option<String>,
@@ -50,6 +52,11 @@ impl Desk {
         if self.view != Page::Chat || self.model().engine != Engine::Codex {
             return;
         }
+        let provider = self
+            .pending_choice
+            .as_ref()
+            .map(|v| v.provider.clone())
+            .unwrap_or_else(|| self.selection().provider);
         let bin = &self.model().bin;
         let root = &self.state.root;
         if !force
@@ -57,7 +64,7 @@ impl Desk {
                 .catalog
                 .source
                 .as_ref()
-                .is_some_and(|(path, exe)| path == root && exe == bin)
+                .is_some_and(|(path, exe, p)| path == root && exe == bin && *p == provider)
         {
             return;
         }
@@ -68,12 +75,13 @@ impl Desk {
         let (root, bin) = (root.clone(), bin.clone());
         let generation = self.catalog.generation + 1;
         self.catalog = Catalog {
-            source: Some((root.clone(), bin.clone())),
+            source: Some((root.clone(), bin.clone(), provider.clone())),
             generation,
             loading: true,
             ..Default::default()
         };
-        let task = runtime.spawn(async move { host.codex_models(&root, &bin).await });
+        let task =
+            runtime.spawn(async move { host.codex_models(&root, &bin, provider.as_deref()).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |d, cx| {
@@ -119,12 +127,16 @@ impl Desk {
         // A resumed Codex thread can retain its previous turn's overrides.
         // Send the resolved defaults explicitly when the user requests a reset.
         Some(Inference {
+            provider: self.catalog.source.as_ref().and_then(|s| s.2.clone()),
             model: self.catalog.data.default_model()?.to_owned(),
             effort: self.active_effort(&Inference::default()),
         })
     }
     pub(super) fn choose_model(&self, id: String) -> Inference {
-        let old = self.selection();
+        let old = self
+            .pending_choice
+            .clone()
+            .unwrap_or_else(|| self.selection());
         if id == old.model {
             return old;
         }
@@ -137,7 +149,11 @@ impl Desk {
         } else {
             None
         };
-        Inference { model: id, effort }
+        Inference {
+            provider: old.provider,
+            model: id,
+            effort,
+        }
     }
     pub(super) fn save_choice(&mut self, choice: Inference) -> Result<()> {
         let engine = self.model().engine;
@@ -160,289 +176,415 @@ impl Desk {
         }
         Ok(())
     }
-    fn apply_choice(&mut self, choice: Inference, w: &mut Window, cx: &mut Context<Self>) {
-        match self.save_choice(choice) {
-            Ok(()) => {
-                self.picker = None;
-                self.composer.update(cx, |s, cx| s.focus(w, cx));
-            }
-            Err(e) => self.notice = e.to_string(),
+
+    fn provider_label(&self, choice: &Inference) -> String {
+        let data = &self.catalog.data;
+        if self.model().engine == Engine::Http {
+            return "兼容 API".into();
+        }
+        let id = choice.provider.as_ref().or(data.default_provider.as_ref());
+        if let Some(id) = id {
+            data.providers
+                .iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| id.clone())
+        } else {
+            "Codex 默认".into()
         }
     }
-    fn picker_option(
-        &self,
-        id: String,
-        text: String,
-        checked: bool,
-        choice: Inference,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        btn(id, text, None, checked, cx, move |s, w, cx| {
-            s.apply_choice(choice.clone(), w, cx)
-        })
-        .w_full()
-        .child(gap())
-        .when(checked, |d| d.child(symbol(I::Check)))
+
+    fn preview_provider(&mut self, provider: Option<String>, cx: &mut Context<Self>) {
+        let selected = self.selection();
+        self.pending_choice = Some(if selected.provider == provider {
+            selected
+        } else {
+            Inference {
+                provider,
+                ..Default::default()
+            }
+        });
+        self.section = Field::Model;
+        self.load_catalog(false, cx);
     }
-    fn picker_body(&self, kind: Picker, cx: &Context<Self>) -> Div {
-        let models = kind == Picker::Model;
+
+    fn apply_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut choice) = self.pending_choice.clone() else {
+            return;
+        };
+        if self.model().engine == Engine::Codex && choice.model.is_empty() {
+            let Some(defaults) = self.codex_defaults() else {
+                self.notice = "请选择模型或输入模型 ID".into();
+                return;
+            };
+            choice = defaults;
+        }
+        if let Err(e) = self.save_choice(choice) {
+            self.notice = e.to_string();
+            return;
+        }
+        self.pending_choice = None;
+        self.composer.update(cx, |v, cx| v.focus(w, cx));
+    }
+    fn model_name(&self, choice: &Inference) -> String {
+        if self.model().engine == Engine::Codex
+            && let Some(entry) = self.catalog.data.find(&choice.model)
+        {
+            return entry.name.clone();
+        }
+        let id = self.selected_id_or_default(choice);
+        if id.is_empty() {
+            "选择模型".into()
+        } else {
+            id
+        }
+    }
+
+    fn inference_panel(&self, cx: &Context<Self>) -> Div {
+        let choice = self
+            .pending_choice
+            .clone()
+            .unwrap_or_else(|| self.selection());
         let codex = self.model().engine == Engine::Codex;
         let data = &self.catalog.data;
-        let choice = self.selection();
+        let active = self.active_effort(&choice);
         let current = self.selected_id_or_default(&choice);
-        let mut title = row()
-            .px_2()
-            .h(px(32.))
-            .child(label(if !models {
-                "推理深度".to_owned()
-            } else if codex && data.options.len() > 8 {
-                format!("选择模型 · {} 个可用", data.options.len())
-            } else {
-                "选择模型".to_owned()
-            }))
-            .child(gap());
-        if codex {
-            title = title.child(
-                btn(
-                    "refresh-models",
-                    if self.catalog.loading {
-                        "读取中…"
+        let mut body = col().text_size(px(13.)).text_color(rgb(INK)).gap(px(3.));
+        let depth = if codex && data.find(&current).is_some_and(|m| !m.efforts.is_empty()) {
+            effort_name(active.as_deref().unwrap_or("默认"))
+        } else {
+            "由模型决定"
+        };
+        for (section, caption, value) in [
+            (Field::Provider, "模型提供商", self.provider_label(&choice)),
+            (Field::Model, "模型", self.model_name(&choice)),
+            (Field::Effort, "推理等级", depth.to_string()),
+        ] {
+            let selected = self.section == section;
+            let id = format!("section-{caption}");
+            body = body.child(
+                btn(id, caption, None, selected, cx, move |s, _, _| {
+                    s.section = section
+                })
+                .w_full()
+                .h(px(32.))
+                .gap(px(6.))
+                .child(gap())
+                .child(
+                    div()
+                        .max_w(px(185.))
+                        .truncate()
+                        .text_color(rgb(0x555555))
+                        .child(value),
+                )
+                .child(
+                    Icon::new(if selected {
+                        I::ChevronDown
                     } else {
-                        "刷新"
-                    },
-                    None,
+                        I::ChevronRight
+                    })
+                    .size(px(14.)),
+                ),
+            );
+        }
+        let mut choices = col()
+            .id(SharedString::from(format!(
+                "options-{}",
+                self.section as u8
+            )))
+            .gap(px(1.))
+            .max_h(px(157.))
+            .overflow_y_scroll();
+        if codex && self.catalog.loading {
+            choices = choices.child(label("正在获取可用模型…").p_2());
+        } else if let Some(error) = self.catalog.error.as_ref().filter(|_| codex) {
+            choices = choices.child(label(error.clone()).p_2());
+        }
+        match self.section {
+            Field::Provider => {
+                if codex {
+                    let now = choice.provider.as_ref().or(data.default_provider.as_ref());
+                    let mut providers = data.providers.clone();
+                    if let Some(id) = now
+                        && !providers.iter().any(|(p, _)| p == id)
+                    {
+                        providers.insert(0, (id.clone(), id.clone()));
+                    }
+                    if providers.is_empty() && !self.catalog.loading {
+                        choices = choices.child(label("使用本机 Codex 默认提供商").p_2());
+                    }
+                    for (i, (id, name)) in providers.into_iter().enumerate() {
+                        let checked = now == Some(&id);
+                        let selection = Some(id.clone());
+                        choices = choices.child(
+                            btn(
+                                format!("provider-{i}"),
+                                name,
+                                None,
+                                false,
+                                cx,
+                                move |s, w, cx| {
+                                    s.manual_model.update(cx, |v, cx| v.set_value("", w, cx));
+                                    if !checked {
+                                        s.preview_provider(selection.clone(), cx)
+                                    } else {
+                                        s.section = Field::Model;
+                                    }
+                                },
+                            )
+                            .h(px(30.))
+                            .w_full()
+                            .child(gap())
+                            .when(checked, |v| v.child(symbol(I::Check))),
+                        );
+                    }
+                } else {
+                    choices = choices.child(label(self.model().endpoint.clone()).p_2());
+                }
+                choices = choices.child(btn(
+                    "provider-setup",
+                    "引擎设置",
+                    Some(I::Settings2),
                     false,
                     cx,
-                    |s, _, cx| {
-                        if !s.catalog.loading {
-                            s.load_catalog(true, cx);
-                        }
-                    },
-                )
-                .text_size(px(12.))
-                .text_color(rgb(MUTED)),
-            );
-        }
-        let mut body = col()
-            .gap_1()
-            .text_size(px(13.))
-            .text_color(rgb(INK))
-            .child(title);
-        if codex && let Some(err) = &self.catalog.error {
-            body = body.child(
-                label(format!("模型列表暂不可用 · {err}"))
-                    .px_2()
-                    .max_h(px(55.))
-                    .overflow_hidden(),
-            );
-        }
-        let mut options = col()
-            .id(if models {
-                "model-options"
-            } else {
-                "effort-options"
-            })
-            .max_h(px(280.))
-            .overflow_y_scroll()
-            .gap(px(1.));
-        if models {
-            let mut entries: Vec<(String, String)> = if codex {
-                data.options
-                    .iter()
-                    .map(|m| (m.id.clone(), m.name.clone()))
-                    .collect()
-            } else {
-                self.state
-                    .threads
-                    .iter()
-                    .map(|t| &t.model)
-                    .chain(std::iter::once(&self.state.model))
-                    .filter(|m| {
-                        m.engine == Engine::Http
-                            && m.endpoint == self.model().endpoint
-                            && !m.model.is_empty()
-                    })
-                    .map(|m| (m.model.clone(), m.model.clone()))
-                    .collect()
-            };
-            if !current.is_empty() {
-                let selected = entries
-                    .iter()
-                    .position(|(id, _)| id == &current)
-                    .map(|i| entries.remove(i))
-                    .unwrap_or_else(|| (current.clone(), current.clone()));
-                entries.insert(0, selected);
+                    |s, w, cx| s.edit(Page::Model, None, w, cx),
+                ));
             }
-            let mut seen = std::collections::HashSet::new();
-            for (i, (id, name)) in entries.into_iter().enumerate() {
-                if seen.insert(id.clone()) {
-                    options = options.child(self.picker_option(
-                        format!("model-{i}"),
-                        name,
-                        id == current,
-                        self.choose_model(id),
-                        cx,
-                    ));
+            Field::Model => {
+                let mut models: Vec<(String, String)> = if codex {
+                    data.options
+                        .iter()
+                        .map(|m| (m.id.clone(), m.name.clone()))
+                        .collect()
+                } else {
+                    self.state
+                        .threads
+                        .iter()
+                        .map(|t| &t.model)
+                        .chain(std::iter::once(&self.state.model))
+                        .filter(|m| {
+                            m.engine == Engine::Http
+                                && m.endpoint == self.model().endpoint
+                                && !m.model.is_empty()
+                        })
+                        .map(|m| (m.model.clone(), m.model.clone()))
+                        .collect()
+                };
+                if !current.is_empty() {
+                    models.retain(|(id, _)| id != &current);
+                    models.insert(0, (current.clone(), self.model_name(&choice)));
+                }
+                let mut seen = std::collections::HashSet::new();
+                for (i, (id, name)) in models.into_iter().enumerate() {
+                    if !seen.insert(id.clone()) {
+                        continue;
+                    }
+                    let checked = current == id;
+                    choices = choices.child(
+                        btn(
+                            format!("model-{i}"),
+                            name,
+                            None,
+                            false,
+                            cx,
+                            move |s, w, cx| {
+                                s.pending_choice = Some(s.choose_model(id.clone()));
+                                s.manual_model.update(cx, |v, cx| v.set_value("", w, cx));
+                                if codex {
+                                    s.section = Field::Effort;
+                                }
+                            },
+                        )
+                        .w_full()
+                        .h(px(30.))
+                        .child(gap())
+                        .when(checked, |d| d.child(symbol(I::Check))),
+                    );
                 }
             }
-            body = body.child(options);
-            let manual = self.manual_model.clone();
+            Field::Effort => {
+                if codex
+                    && let Some(m) = data.find(&choice.model)
+                    && !m.efforts.is_empty()
+                {
+                    for (i, e) in m.efforts.iter().enumerate() {
+                        let checked = Some(e) == active.as_ref();
+                        let next = Inference {
+                            provider: choice.provider.clone(),
+                            model: current.clone(),
+                            effort: Some(e.clone()),
+                        };
+                        let name = if m.default_effort.as_ref() == Some(e) {
+                            format!("{} · 默认", effort_name(e))
+                        } else {
+                            effort_name(e).into()
+                        };
+                        choices = choices.child(
+                            btn(
+                                format!("level-{i}"),
+                                name,
+                                None,
+                                false,
+                                cx,
+                                move |s, _, _| s.pending_choice = Some(next.clone()),
+                            )
+                            .w_full()
+                            .h(px(30.))
+                            .child(gap())
+                            .when(checked, |d| d.child(symbol(I::Check))),
+                        );
+                    }
+                } else if !self.catalog.loading {
+                    choices = choices.child(label("当前模型没有可选的推理等级").p_2());
+                }
+            }
+        }
+        body = body.child(
+            div()
+                .mt_1()
+                .pt_1()
+                .border_t_1()
+                .border_color(rgb(RULE))
+                .child(choices),
+        );
+        if self.section == Field::Model {
             body = body.child(
                 row()
                     .gap_1()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(RULE))
-                    .child(div().flex_1().min_w_0().child(Input::new(&manual)))
-                    .child(btn(
-                        "custom-model",
-                        "使用",
-                        None,
-                        false,
-                        cx,
-                        move |s, w, cx| {
-                            let id = manual.read(cx).value().trim().to_owned();
-                            if id.is_empty() {
-                                s.notice = "请输入模型 ID".into();
-                                return;
-                            }
-                            s.apply_choice(s.choose_model(id), w, cx);
-                        },
-                    )),
-            );
-            if codex
-                && choice != Inference::default()
-                && let Some(defaults) = self.codex_defaults()
-                && defaults != choice
-            {
-                body = body.child(
-                    btn(
-                        "reset-codex",
-                        "恢复 Codex 默认值",
-                        None,
-                        false,
-                        cx,
-                        move |s, w, cx| s.apply_choice(defaults.clone(), w, cx),
+                    .mt_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.manual_model)),
                     )
-                    .text_color(rgb(MUTED))
-                    .text_size(px(12.)),
-                );
-            }
-        } else if let Some(model) = data.find(&choice.model)
-            && !model.efforts.is_empty()
-        {
-            let active = self.active_effort(&choice);
-            for (i, e) in model.efforts.iter().enumerate() {
-                let caption = if model.default_effort.as_ref() == Some(e) {
-                    format!("{}   ·   默认", effort_name(e))
-                } else {
-                    effort_name(e).to_owned()
-                };
-                let selected = active.as_ref() == Some(e);
-                let next = Inference {
-                    model: current.clone(),
-                    effort: Some(e.clone()),
-                };
-                options = options.child(self.picker_option(
-                    format!("effort-{i}"),
-                    caption,
-                    selected,
-                    next,
-                    cx,
-                ));
-            }
-            body = body.child(options);
-        } else if !self.catalog.loading {
-            body = body
-                .child(label("这个模型没有提供可选的推理档位。").px_2().py_1())
+                    .child(btn("use-model", "使用", None, false, cx, |s, _, cx| {
+                        let id = s.manual_model.read(cx).value().trim().to_string();
+                        if !id.is_empty() {
+                            s.pending_choice = Some(s.choose_model(id));
+                            s.section = Field::Effort;
+                        }
+                    })),
+            );
+        }
+        if !self.notice.is_empty() {
+            body = body.child(
+                label(self.notice.clone())
+                    .px_2()
+                    .max_h(px(44.))
+                    .overflow_hidden(),
+            );
+        }
+        let mut actions = row().mt_1().pt_1().border_t_1().border_color(rgb(RULE));
+        if codex {
+            actions = actions
                 .child(btn(
-                    "switch-model",
-                    "选择其他模型",
+                    "reload-providers",
+                    "刷新",
                     None,
                     false,
                     cx,
-                    |s, _, _| s.picker = Some(Picker::Model),
+                    |s, _, cx| s.load_catalog(true, cx),
+                ))
+                .child(btn(
+                    "restore-choice",
+                    "恢复默认",
+                    None,
+                    false,
+                    cx,
+                    |s, w, cx| {
+                        s.manual_model.update(cx, |v, cx| v.set_value("", w, cx));
+                        s.pending_choice = Some(Inference::default());
+                        s.section = Field::Model;
+                        s.load_catalog(false, cx);
+                    },
                 ));
         }
-        body
+        body.child(
+            actions.child(gap()).child(solid(
+                btn("submit", "应用", None, false, cx, |s, w, cx| {
+                    if s.section == Field::Model {
+                        let id = s.manual_model.read(cx).value().trim().to_string();
+                        if !id.is_empty() {
+                            s.pending_choice = Some(s.choose_model(id));
+                        }
+                    }
+                    if !s.catalog.loading || s.model().engine != Engine::Codex {
+                        s.apply_panel(w, cx);
+                    }
+                })
+                .h(px(30.)),
+            )),
+        )
     }
-    fn selector(&self, kind: Picker, caption: String, cx: &Context<Self>) -> Popover {
-        let models = kind == Picker::Model;
-        let id = if models { "chat-model" } else { "chat-effort" };
-        let trigger = Button::new(id)
+
+    pub(super) fn inference_bar(&self, bar: Div, cx: &Context<Self>) -> Div {
+        let engine = self.model().engine;
+        if !matches!(engine, Engine::Codex | Engine::Http) {
+            return bar.child(btn(
+                "manage-engine",
+                self.model().label(),
+                None,
+                false,
+                cx,
+                |s, w, cx| s.edit(Page::Model, None, w, cx),
+            ));
+        }
+        let choice = self.selection();
+        let name = self.model_name(&choice);
+        let level = if engine == Engine::Codex {
+            self.active_effort(&choice)
+        } else {
+            None
+        };
+        let caption = if let Some(e) = level {
+            format!("{name}  {}", effort_name(&e))
+        } else {
+            name
+        };
+        if self.running() {
+            return bar.child(label(caption).truncate().max_w(px(176.)));
+        }
+        let trigger = Button::new("inference")
             .ghost()
             .small()
             .compact()
             .child(
                 div()
+                    .debug_selector(|| "inference-trigger".into())
                     .min_w_0()
-                    .max_w(px(if models { 150. } else { 112. }))
+                    .max_w(px(190.))
                     .truncate()
-                    .text_color(rgb(INK))
-                    .text_size(px(12.))
+                    .text_size(px(13.))
+                    .text_color(rgb(0x505050))
                     .child(caption),
             )
             .dropdown_caret(true);
-        let open = self.picker == Some(kind);
+        let open = self.pending_choice.is_some();
         let entity = cx.weak_entity();
-        Popover::new(if models {
-            "model-choices"
-        } else {
-            "effort-choices"
-        })
-        .anchor(Corner::BottomLeft)
-        .open(open)
-        .trigger(trigger)
-        .w(px(if models { 286. } else { 210. }))
-        .p(px(6.))
-        .on_open_change(move |show, w, cx| {
-            let _ = entity.update(cx, |s, cx| {
-                if *show && !s.running() {
-                    s.pick = false;
-                    s.picker = Some(kind);
-                    s.load_catalog(false, cx);
-                    if models {
-                        s.manual_model.update(cx, |v, cx| v.set_value("", w, cx));
-                    }
-                } else if s.picker == Some(kind) {
-                    s.picker = None;
-                }
-                cx.notify();
-            });
-        })
-        .when(open, |p| p.child(self.picker_body(kind, cx)))
-    }
-    pub(super) fn inference_bar(&self, mut bar: Div, cx: &Context<Self>) -> Div {
-        let engine = self.model().engine;
-        if !matches!(engine, Engine::Codex | Engine::Http) {
-            return bar;
-        }
-        let choice = self.selection();
-        let mut name = self.selected_id_or_default(&choice);
-        if engine == Engine::Codex
-            && let Some(model) = self.catalog.data.find(&choice.model)
-        {
-            name = model.name.clone();
-        }
-        if name.is_empty() {
-            name = "选择模型".to_owned();
-        }
-        let effort = self.active_effort(&choice);
-        let depth = format!(
-            "推理 · {}",
-            effort_name(effort.as_deref().unwrap_or("默认"))
-        );
-        if self.running() {
-            bar = bar.child(label(name).max_w(px(144.)).truncate().px_1());
-            if engine == Engine::Codex {
-                bar = bar.child(label(depth));
-            }
-        } else {
-            bar = bar.child(self.selector(Picker::Model, name, cx));
-            if engine == Engine::Codex {
-                bar = bar.child(self.selector(Picker::Effort, depth, cx));
-            }
-        }
-        bar
+        bar.child(
+            Popover::new("inference-options")
+                .anchor(Corner::BottomRight)
+                .open(open)
+                .trigger(trigger)
+                .w(px(342.))
+                .p(px(7.))
+                .on_open_change(move |show, w, cx| {
+                    let _ = entity.update(cx, |s, cx| {
+                        if *show && !s.running() {
+                            s.notice.clear();
+                            s.section = Field::Model;
+                            s.pending_choice = Some(s.selection());
+                            s.manual_model.update(cx, |v, cx| v.set_value("", w, cx));
+                            s.load_catalog(false, cx);
+                        } else {
+                            s.pending_choice = None;
+                            s.load_catalog(false, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .when(open, |p| p.child(self.inference_panel(cx))),
+        )
     }
 }

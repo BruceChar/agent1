@@ -1,4 +1,4 @@
-//! All names sent by the UI are workspace-relative. Recheck before every read.
+//! Workspace names are relative. Only explicit desktop file picks may cross the root.
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use std::{
@@ -128,19 +128,45 @@ pub fn image_name(name: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
 }
 pub fn prepare(root: &Path, files: &[String], allow_images: bool) -> Result<Attachments> {
-    ensure!(files.len() <= 8, "每次最多引用 8 个文件");
+    prepare_picked(root, files, &[], allow_images)
+}
+
+/// Native selections are separate from workspace names. Never accept absolute
+/// paths from the browser, the model, the database or prompt text.
+pub fn prepare_picked(
+    root: &Path,
+    files: &[String],
+    picked: &[PathBuf],
+    allow_images: bool,
+) -> Result<Attachments> {
+    ensure!(files.len() + picked.len() <= 8, "每次最多引用 8 个文件");
     let mut images = Vec::new();
     let mut texts = Vec::new();
-    for name in files {
+    let mut paths = files.iter().map(|v| (root, v.as_str())).collect::<Vec<_>>();
+    for file in picked {
+        ensure!(
+            file.is_absolute()
+                && !link(&fs::symlink_metadata(file)?)
+                && file.canonicalize()? == *file,
+            "所选文件路径已变化，请重新选择"
+        );
+        let parent = file.parent().context("请选择文件")?;
+        let name = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("文件名无效")?;
+        paths.push((parent, name));
+    }
+    for (base, name) in paths {
         if !image_name(name) {
-            texts.push(name.clone());
+            texts.push((base, name));
             continue;
         }
         ensure!(
             allow_images,
             "当前引擎仅支持文本引用，请移除图片或选择 Codex"
         );
-        let path = resolve(root, name).with_context(|| format!("无法引用 {name}"))?;
+        let path = resolve(base, name).with_context(|| format!("无法引用 {name}"))?;
         let meta = path.metadata()?;
         ensure!(
             meta.is_file() && meta.len() <= 12 * 1024 * 1024,
@@ -159,18 +185,18 @@ pub fn prepare(root: &Path, files: &[String], allow_images: bool) -> Result<Atta
         images.push(path);
     }
     Ok(Attachments {
-        text: context(root, &texts)?,
+        text: context(&texts)?,
         images,
     })
 }
-fn context(root: &Path, files: &[String]) -> Result<String> {
+fn context(files: &[(&Path, &str)]) -> Result<String> {
     ensure!(files.len() <= 8, "每次最多引用 8 个文件");
     if files.is_empty() {
         return Ok(String::new());
     }
     let mut data = Vec::new();
     let mut count = 0;
-    for name in files {
+    for &(root, name) in files {
         let (text, cut) = preview(root, name).with_context(|| format!("无法引用 {name}"))?;
         count += text.len();
         ensure!(
@@ -231,6 +257,30 @@ pub fn export(root: &Path, text: &str) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn native_picks_share_limits_without_expanding_project_access() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("workspace");
+        fs::create_dir(&root)?;
+        let outside = dir.path().join("picked.md");
+        fs::write(&outside, "external")?;
+        fs::write(root.join("project.md"), "inside")?;
+        let refs = vec!["project.md".to_owned()];
+        let picked = [outside.canonicalize()?];
+        let payload = prepare_picked(&root, &refs, &picked, false)?.text;
+        assert!(payload.contains("inside") && payload.contains("external"));
+        assert!(!payload.contains(&dir.path().file_name().unwrap().to_string_lossy()[..]));
+        assert!(prepare(&root, &["../picked.md".into()], false).is_err());
+        assert!(prepare(&root, &[outside.display().to_string()], false).is_err());
+        assert!(prepare_picked(&root, &vec![refs[0].clone(); 8], &picked, false).is_err());
+        fs::write(root.join("project.md"), "x".repeat(65536))?;
+        assert!(
+            prepare_picked(&root, &[refs[0].clone(), refs[0].clone()], &picked, false).is_err()
+        );
+        fs::remove_file(outside)?;
+        assert!(prepare_picked(&root, &refs, &picked, false).is_err());
+        Ok(())
+    }
+    #[test]
     fn codex_images_and_text_are_separate_and_scoped() {
         let root = std::env::temp_dir().join(format!("ade-images-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
@@ -242,7 +292,7 @@ mod tests {
         let ready = prepare(&root, &names, true).unwrap();
         assert!(ready.text.contains("说明文件"));
         assert!(!ready.text.contains("图.png"));
-        assert_eq!(ready.images, [src.clone()]);
+        assert_eq!(ready.images, std::slice::from_ref(&src));
         assert!(prepare(&root, &names, false).is_err());
         assert!(prepare(&root, &["../图.png".to_owned()], true).is_err());
         fs::write(&src, "not a valid image").unwrap();
@@ -263,9 +313,9 @@ mod tests {
         let before = snapshot(&root);
         let out = export(&root, "你好").unwrap();
         assert_eq!(changes(&before, snapshot(&root)), vec![out.clone()]);
-        assert!(context(&root, &[out.clone()]).unwrap().contains("你好"));
+        assert!(context(&[(&root, &out)]).unwrap().contains("你好"));
         fs::write(root.join(&out), vec![b'a'; 65537]).unwrap();
-        assert!(context(&root, &[out.clone()]).is_err());
+        assert!(context(&[(&root, &out)]).is_err());
         fs::remove_file(root.join(out)).unwrap();
         fs::remove_file(root.join(".env")).unwrap();
         fs::remove_dir(root.join("outputs")).unwrap();

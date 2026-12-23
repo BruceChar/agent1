@@ -15,6 +15,9 @@ pub struct Codex(pub PathBuf);
 #[derive(Clone, Debug, Default)]
 pub struct ModelCatalog {
     pub options: Vec<ModelOption>,
+    /// Only carry identifiers and display names into the UI, never auth settings.
+    pub providers: Vec<(String, String)>,
+    pub default_provider: Option<String>,
     pub configured_model: Option<String>,
     pub configured_effort: Option<String>,
 }
@@ -119,10 +122,13 @@ impl Adapter for Codex {
         self.open_configured(options, false).await
     }
 
-    async fn models(&self, cwd: &Path) -> Result<ModelCatalog> {
+    async fn models(&self, cwd: &Path, provider: Option<&str>) -> Result<ModelCatalog> {
         let mut rpc = self.connect(cwd).await?;
         let mut models = ModelCatalog::default();
         let mut req = json!({"limit":100,"includeHidden":false});
+        if let Some(id) = provider {
+            req["modelProvider"] = json!(id);
+        }
         let mut cursors = std::collections::HashSet::new();
         loop {
             let page = rpc.call("model/list", req.clone()).await?;
@@ -141,9 +147,29 @@ impl Adapter for Codex {
             .call("config/read", json!({"includeLayers":false,"cwd":cwd}))
             .await
         {
+            models.default_provider =
+                nonempty(&config["config"]["model_provider"]).map(str::to_owned);
             models.configured_model = nonempty(&config["config"]["model"]).map(str::to_owned);
             models.configured_effort =
                 nonempty(&config["config"]["model_reasoning_effort"]).map(str::to_owned);
+        }
+        if let Ok(response) = rpc.call("modelProvider/list", json!({})).await {
+            if let Some(default) = nonempty(&response["defaultProviderId"]) {
+                models.default_provider = Some(default.into());
+            }
+            for entry in response["data"].as_array().into_iter().flatten() {
+                if let Some(id) = nonempty(&entry["id"])
+                    && !models.providers.iter().any(|(v, _)| v == id)
+                {
+                    models
+                        .providers
+                        .push((id.into(), nonempty(&entry["name"]).unwrap_or(id).to_owned()));
+                }
+            }
+        }
+        if provider.is_some() && provider != models.default_provider.as_deref() {
+            models.configured_model = None;
+            models.configured_effort = None;
         }
         Ok(models)
     }
@@ -159,6 +185,9 @@ impl Adapter for Codex {
         } else {
             json!({"cwd":options.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"})
         };
+        if let Some(provider) = options.provider {
+            params["modelProvider"] = json!(provider);
+        }
         if let Some(model) = options.model {
             params["model"] = json!(model);
         }

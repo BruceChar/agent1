@@ -2,7 +2,7 @@ use super::{Desk, Page, Profile, Result, Root, Theme, ThemeMode, Workbench, Work
 use agent_adapter::ModelOption;
 use agent_one::domain::Inference;
 use agent_one::store::Store;
-use gpui::{AppContext, TestAppContext};
+use gpui::{AppContext, TestAppContext, px};
 use rusqlite::Connection;
 
 #[test]
@@ -59,6 +59,11 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
     window.update(&mut app, |_, w, cx| {
         desk.update(cx, |d, cx| {
             d.sync_view(None).unwrap();
+            assert!(!d.explorer.visible);
+            assert_eq!(d.rail(px(1280.), true), Some(px(274.)));
+            assert_eq!(d.rail(px(780.), true), None);
+            assert_eq!(d.rail(px(780.), false), Some(px(274.)));
+            assert!(d.state.threads[0].updated > 0);
             d.catalog.data.options = vec![
                 ModelOption {
                     id: "full".into(),
@@ -75,6 +80,7 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
                 },
             ];
             let high = Inference {
+                provider: None,
                 model: "full".into(),
                 effort: Some("high".into()),
             };
@@ -109,7 +115,23 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
             assert_eq!(d.state.root, second.canonicalize().unwrap());
             assert!(d.current.is_none() && d.explorer.refs.is_empty());
             assert!(d.composer.read(cx).value().is_empty());
-            d.open(Some(0), w, cx);
+            assert_eq!(d.groups(cx).len(), 2);
+            d.nav.searching = true;
+            d.nav
+                .filter
+                .update(cx, |input, cx| input.set_value("ONE", w, cx));
+            assert_eq!(d.groups(cx), vec![(initial.clone(), vec![0])]);
+            d.nav
+                .filter
+                .update(cx, |input, cx| input.set_value("不存在的标题", w, cx));
+            assert!(d.groups(cx).is_empty());
+            d.travel(false, w, cx);
+            assert!(!d.nav.searching);
+            assert_eq!(d.composer.read(cx).value().as_ref(), "草稿");
+            d.travel(true, w, cx);
+            assert_eq!(d.state.root, second.canonicalize().unwrap());
+            assert!(d.current.is_none());
+            d.travel(false, w, cx);
             assert_eq!(d.state.root, initial);
             assert_eq!(d.selection(), lite);
             let defaults = d.codex_defaults().unwrap();
@@ -122,10 +144,244 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
             assert_eq!(host.settings().unwrap().chat_choice, Some(high));
             assert_eq!(d.explorer.refs, ["reference.md"]);
             assert_eq!(d.composer.read(cx).value().as_ref(), "草稿");
+            d.show_files();
+            assert!(d.explorer.visible);
+            d.explorer.visible = false;
             cx.notify();
         });
         w.draw(cx).clear();
     })?;
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    for (key, sidebar, search, new) in [
+        ("k", true, true, false),
+        ("escape", true, false, false),
+        ("b", false, false, false),
+        ("b", true, false, false),
+        ("n", true, false, true),
+    ] {
+        let shortcut = if key == "escape" {
+            key.to_owned()
+        } else {
+            format!("{modifier}-{key}")
+        };
+        app.simulate_keystrokes(window, &shortcut);
+        window.update(&mut app, |_, w, cx| {
+            desk.update(cx, |d, cx| {
+                assert_eq!(d.sidebar, sidebar, "{shortcut}");
+                assert_eq!(d.nav.searching, search, "{shortcut}");
+                assert_eq!(d.current.is_none(), new, "{shortcut}");
+                if new {
+                    d.travel(false, w, cx);
+                    assert_eq!(d.explorer.refs, ["reference.md"]);
+                    assert_eq!(d.composer.read(cx).value().as_ref(), "草稿");
+                }
+            });
+            w.draw(cx).clear();
+        })?;
+    }
+    // Exercise the actual keyboard routing through GPUI and the input widget.
+    app.simulate_keystrokes(window, &format!("{modifier}-n"));
+    for (input, keys, expected) in [
+        ("@", "down tab", "@会议助手 "),
+        ("起草 /p", "enter", "起草 /plan "),
+        ("$meet", "tab", "$meeting-notes "),
+        ("$meet", "escape", "$meet"),
+    ] {
+        window.update(&mut app, |_, w, cx| {
+            desk.update(cx, |d, cx| {
+                d.composer.update(cx, |v, cx| {
+                    v.set_value("", w, cx);
+                    v.focus(w, cx);
+                });
+                cx.notify();
+            });
+            w.draw(cx).clear();
+        })?;
+        app.simulate_input(window, input);
+        window.update(&mut app, |_, w, cx| {
+            desk.update(cx, |d, cx| {
+                assert!(
+                    d.completion_menu(cx).is_some(),
+                    "missing {input} candidates"
+                );
+            });
+            w.draw(cx).clear();
+        })?;
+        app.simulate_keystrokes(window, keys);
+        window.update(&mut app, |_, w, cx| {
+            desk.update(cx, |d, cx| {
+                assert_eq!(d.composer.read(cx).value().as_ref(), expected, "{keys}");
+                assert!(d.current.is_none());
+                assert!(d.completion_menu(cx).is_none());
+            });
+            w.draw(cx).clear();
+        })?;
+    }
+    let outside = temp.path().join("outside.md");
+    std::fs::write(&outside, "from outside")?;
+    window.update(&mut app, |_, w, cx| {
+        desk.update(cx, |d, cx| {
+            let inside = project.join("reference.md");
+            d.attach_paths(vec![inside.clone(), outside.clone(), inside])
+                .unwrap();
+            assert_eq!(d.explorer.refs, ["reference.md"]);
+            assert_eq!(d.picked, [outside.canonicalize().unwrap()]);
+            assert!(d.attach_paths(vec![project.clone()]).is_err());
+            d.switch_root(second.clone(), w, cx);
+            assert!(d.picked.is_empty() && d.explorer.refs.is_empty());
+            d.travel(false, w, cx);
+            assert_eq!(d.explorer.refs, ["reference.md"]);
+            assert_eq!(d.picked, [outside.canonicalize().unwrap()]);
+            let restored = d.composer.read(cx);
+            assert_eq!(restored.cursor(), restored.value().len());
+            d.composer
+                .update(cx, |v, cx| v.set_value("@研究助手 ", w, cx));
+            d.edit(Page::Tool, None, w, cx);
+            assert_eq!(d.form.as_ref().unwrap().bot, 2);
+            assert_eq!(d.bot, 0);
+        });
+        w.draw(cx).clear();
+    })?;
+    app.quit();
+    Ok(())
+}
+
+fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    cx.update(|w, app| w.draw(app).clear());
+    let rect = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_mouse_move(rect.center(), None, gpui::Modifiers::default());
+    cx.simulate_click(rect.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|w, app| w.draw(app).clear());
+}
+
+#[test]
+fn use_composer_and_model_panel_by_mouse() -> Result<()> {
+    use gpui::VisualTestContext;
+    let temp = tempfile::tempdir()?;
+    let host = Workbench::new(Store::new(Connection::open_in_memory()?)?, vec![]);
+    let pid = host.add_project(temp.path())?;
+    let root = host.project_path(&pid)?;
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Light, None, cx);
+    });
+    let mut client = None;
+    let window = app.add_window(|w, cx| {
+        let state = Workspace {
+            root,
+            ..Workspace::default()
+        };
+        let desk = cx.new(|cx| Desk::new(host.clone(), temp.path().into(), state, w, cx));
+        client = Some(desk.clone());
+        Root::new(desk, w, cx)
+    });
+    let desk = client.unwrap();
+    let mut ui = VisualTestContext::from_window(window.into(), &app);
+    ui.update(|w, app| {
+        desk.update(app, |d, cx| {
+            d.sync_view(None).unwrap();
+            d.catalog.data.providers = vec![
+                ("local".into(), "本机".into()),
+                ("lab".into(), "Lab".into()),
+            ];
+            d.catalog.data.default_provider = Some("local".into());
+            d.catalog.data.options = vec![ModelOption {
+                id: "primary".into(),
+                name: "Primary".into(),
+                default_effort: Some("low".into()),
+                efforts: vec!["low".into(), "high".into()],
+                is_default: true,
+            }];
+            d.composer.update(cx, |v, cx| v.focus(w, cx));
+            cx.notify();
+        });
+        w.draw(app).clear();
+    });
+    ui.simulate_input("@");
+    ui.update(|w, cx| w.draw(cx).clear());
+    let input = ui.debug_bounds("composer").unwrap();
+    let menu = ui.debug_bounds("command-menu").unwrap();
+    assert!(
+        menu.top() >= px(0.) && menu.bottom() <= input.top(),
+        "{menu:?} {input:?}"
+    );
+    assert!(
+        input.size.width <= px(774.) && input.size.height >= px(80.),
+        "{input:?}"
+    );
+    click(&mut ui, "match-2");
+    ui.update(|_, cx| {
+        assert_eq!(
+            desk.read(cx).composer.read(cx).value().as_ref(),
+            "@研究助手 "
+        )
+    });
+    click(&mut ui, "inference-trigger");
+    let provider = ui.debug_bounds("section-模型提供商").unwrap();
+    let model = ui.debug_bounds("section-模型").unwrap();
+    let effort = ui.debug_bounds("section-推理等级").unwrap();
+    assert!(provider.bottom() <= model.top() && model.bottom() <= effort.top());
+    assert_eq!(provider.left(), effort.left());
+    click(&mut ui, "section-模型提供商");
+    click(&mut ui, "provider-1");
+    click(&mut ui, "model-0");
+    click(&mut ui, "level-1");
+    assert!(host.settings()?.chat_choice.is_none());
+    click(&mut ui, "submit");
+    let choice = Inference {
+        provider: Some("lab".into()),
+        model: "primary".into(),
+        effort: Some("high".into()),
+    };
+    assert_eq!(host.settings()?.chat_choice, Some(choice.clone()));
+    ui.update(|_, cx| {
+        assert!(
+            desk.read(cx).pending_choice.is_none(),
+            "apply did not close"
+        )
+    });
+    click(&mut ui, "inference-trigger");
+    ui.update(|_, cx| {
+        assert_eq!(
+            desk.read(cx).pending_choice.as_ref(),
+            Some(&choice),
+            "reopen after apply"
+        )
+    });
+    click(&mut ui, "section-推理等级");
+    click(&mut ui, "level-0");
+    ui.update(|_, cx| {
+        assert_eq!(
+            desk.read(cx)
+                .pending_choice
+                .as_ref()
+                .and_then(|c| c.effort.as_deref()),
+            Some("low"),
+            "preview"
+        )
+    });
+    let outside = input.origin + gpui::point(px(28.), px(22.));
+    ui.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+    ui.simulate_click(outside, gpui::Modifiers::default());
+    ui.run_until_parked();
+    ui.update(|w, cx| w.draw(cx).clear());
+    ui.update(|_, cx| assert!(desk.read(cx).pending_choice.is_none()));
+    // GPUI retains debug_bounds after removing an element. Its old position
+    // must no longer respond to clicks, and reopening must show saved values.
+    click(&mut ui, "level-0");
+    ui.update(|_, cx| assert!(desk.read(cx).pending_choice.is_none()));
+    ui.update(|_, cx| assert_eq!(desk.read(cx).view, Page::Chat));
+    click(&mut ui, "inference-trigger");
+    ui.update(|_, cx| assert_eq!(desk.read(cx).pending_choice.as_ref(), Some(&choice)));
+    assert_eq!(host.settings()?.chat_choice, Some(choice));
     app.quit();
     Ok(())
 }
