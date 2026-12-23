@@ -400,3 +400,140 @@ fn use_composer_and_model_panel_by_mouse() -> Result<()> {
     app.quit();
     Ok(())
 }
+
+// Run against the real store and GPUI window with no model connection.
+fn with_answer(
+    text: &str,
+    check: impl FnOnce(&mut gpui::VisualTestContext, gpui::Entity<Desk>),
+) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::new(Connection::open_in_memory()?)?;
+    let root = temp.path().canonicalize()?;
+    let project = store.project(&root)?;
+    let sid = store.create_native(&project, &Profile::default())?;
+    let item = store.begin(&sid, "请对比这两条路线", &["spec.md".into()])?;
+    if !text.is_empty() {
+        store.event(
+            &sid,
+            &item,
+            agent_adapter::Event::Text {
+                item: "output".into(),
+                text: text.into(),
+                replace: false,
+            },
+        )?;
+    }
+    store.finish(&sid, &Ok(agent_adapter::Outcome::Cancelled))?;
+    let host = Workbench::new(store, vec![]);
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Light, None, cx);
+    });
+    let mut client = None;
+    let window = app.add_window(|w, cx| {
+        let state = Workspace {
+            root,
+            ..Workspace::default()
+        };
+        let desk = cx.new(|cx| Desk::new(host, temp.path().into(), state, w, cx));
+        client = Some(desk.clone());
+        Root::new(desk, w, cx)
+    });
+    let desk = client.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(window.into(), &app);
+    ui.update(|w, app| {
+        desk.update(app, |d, cx| {
+            d.sync_view(Some(sid)).unwrap();
+            assert_eq!(d.current, Some(0));
+            cx.notify();
+        });
+        w.draw(app).clear();
+    });
+    check(&mut ui, desk);
+    app.quit();
+    Ok(())
+}
+
+#[test]
+fn copy_code_and_original_markdown_from_rendered_table_and_code() -> Result<()> {
+    let source = "## 方案\n\n| 方案 | 延迟 |\n| --- | --- |\n| **A** | 5 ms |\n\n```rust\n    run(\"测试\");\n```\n";
+    with_answer(source, |ui, _| {
+        let table = ui.debug_bounds("answer-table").expect("rendered table");
+        let code = ui.debug_bounds("copy-code-0-0").expect("code action");
+        assert!(table.bottom() <= code.top());
+        click(ui, "copy-code-0-0");
+        ui.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "    run(\"测试\");"
+            )
+        });
+        click(ui, "copy-0");
+        ui.update(|_, cx| assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), source));
+    })
+}
+
+#[test]
+fn edit_stopped_question_without_resending_or_overwriting_draft() -> Result<()> {
+    with_answer("", |ui, desk| {
+        click(ui, "edit-question-0");
+        ui.update(|w, app| {
+            desk.update(app, |d, cx| {
+                assert_eq!(d.composer.read(cx).value().as_str(), "请对比这两条路线");
+                assert!(d.explorer.refs.is_empty() && d.picked.is_empty());
+                assert!(d.notice.contains("重新选择"));
+                assert!(!d.running());
+                assert_eq!(d.state.threads[0].turns.len(), 1);
+                d.composer
+                    .update(cx, |v, cx| v.set_value("保留草稿", w, cx));
+            })
+        });
+        click(ui, "edit-question-0");
+        ui.update(|w, app| {
+            desk.update(app, |d, cx| {
+                assert_eq!(d.composer.read(cx).value().as_str(), "保留草稿");
+                d.composer.update(cx, |v, cx| v.set_value("", w, cx));
+                d.explorer.refs.push("new.md".into());
+            })
+        });
+        click(ui, "edit-question-0");
+        ui.update(|_, app| {
+            desk.update(app, |d, cx| {
+                assert!(d.composer.read(cx).value().is_empty());
+                assert_eq!(d.explorer.refs, ["new.md"]);
+            })
+        });
+    })
+}
+
+#[test]
+fn finish_follows_only_readers_at_the_bottom() -> Result<()> {
+    with_answer(&"正文\n".repeat(140), |ui, desk| {
+        for follow in [false, true] {
+            ui.update(|w, app| {
+                desk.update(app, |d, cx| {
+                    let thread = &mut d.state.threads[0];
+                    thread.running = true;
+                    thread.turns[0].status = "执行中".into();
+                    thread.turns[0].answer = "正文\n".repeat(80);
+                    d.revision = d.host.revision().wrapping_sub(1);
+                    cx.notify();
+                });
+                w.draw(app).clear();
+                desk.update(app, |d, cx| {
+                    let max = d.history.max_offset().height;
+                    assert!(max > px(80.));
+                    d.history
+                        .set_offset(gpui::point(px(0.), if follow { -max } else { px(-80.) }));
+                    d.refresh(cx);
+                });
+                w.draw(app).clear();
+                desk.update(app, |d, _| {
+                    let max = d.history.max_offset().height;
+                    assert_eq!(d.history.offset().y, if follow { -max } else { px(-80.) });
+                });
+            });
+        }
+    })
+}

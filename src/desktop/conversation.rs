@@ -94,7 +94,35 @@ impl Desk {
         }
         cx.notify();
     }
-    pub(super) fn chat(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn edit_question(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.current.map(|i| &self.state.threads[i]) else {
+            return;
+        };
+        let Some(turn) = thread.turns.last() else {
+            return;
+        };
+        if thread.archived || thread.running || matches!(turn.status.as_str(), "完成" | "执行中")
+        {
+            return;
+        }
+        if !self.composer.read(cx).value().is_empty()
+            || !self.explorer.refs.is_empty()
+            || !self.picked.is_empty()
+        {
+            self.notice = "已保留当前草稿和附件，清空后可重新编辑原问题".into();
+            return;
+        }
+        self.composer.update(cx, |s, cx| {
+            s.set_value(turn.question.clone(), w, cx);
+            s.set_cursor_position(s.text().offset_to_position(s.text().len()), w, cx);
+            s.focus(w, cx);
+        });
+        if !turn.references.is_empty() {
+            self.notice = "已恢复原问题，请重新选择需要的附件".into();
+        }
+    }
+
+    pub(super) fn chat(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let configured = self.model().configured();
         let mut surface = col()
             .w_full()
@@ -103,6 +131,7 @@ impl Desk {
             .h_full()
             .px(px(24.))
             .pb(px(12.));
+        self.answers.select(self.current);
         if let Some(i) = self.current {
             let mut log = col()
                 .id("conversation")
@@ -112,7 +141,8 @@ impl Desk {
                 .track_scroll(&self.history)
                 .py(px(26.))
                 .gap(px(32.));
-            for (idx, t) in self.state.threads[i].turns.iter().enumerate() {
+            let thread = &self.state.threads[i];
+            for (idx, t) in thread.turns.iter().enumerate() {
                 let msg = col()
                     .w_full()
                     .flex_none()
@@ -132,16 +162,42 @@ impl Desk {
                     .when(!t.references.is_empty(), |d| {
                         d.child(label(format!("引用 · {}", t.references.join("、"))).ml_auto())
                     })
-                    .child(
-                        div()
-                            .w_full()
-                            .whitespace_normal()
-                            .child(t.answer.trim_end().to_string()),
-                    )
+                    .when(!t.answer.is_empty(), |d| {
+                        d.child(self.answers.render(idx, t, cx))
+                    })
                     .when(!t.events.is_empty(), |d| {
                         d.child(self.events(i, idx, t, cx))
                     })
-                    .when(t.status != "完成", |d| d.child(label(t.status.clone())))
+                    .when(t.status != "完成", |d| {
+                        let can_edit = !thread.archived
+                            && !thread.running
+                            && idx + 1 == thread.turns.len()
+                            && t.status != "执行中";
+                        d.child(
+                            row()
+                                .gap_2()
+                                .child(
+                                    label(t.status.clone())
+                                        .min_w_0()
+                                        .flex_1()
+                                        .whitespace_normal(),
+                                )
+                                .when(can_edit, |r| {
+                                    r.child(
+                                        btn(
+                                            format!("edit-question-{idx}"),
+                                            "重新编辑",
+                                            None,
+                                            false,
+                                            cx,
+                                            Self::edit_question,
+                                        )
+                                        .text_size(px(13.))
+                                        .bg(rgb(FAINT)),
+                                    )
+                                }),
+                        )
+                    })
                     .when(!t.answer.is_empty(), |d| {
                         d.child(
                             row()

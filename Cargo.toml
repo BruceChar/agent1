@@ -43,6 +43,7 @@ serde_yaml = "0.9"
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"
+markdown = "=1.0.0"
 rust-embed = { version = "8", features = ["debug-embed"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dev-dependencies]

@@ -58,6 +58,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui-component-assets",
+ "markdown",
  "reqwest",
  "rusqlite",
  "rust-embed",

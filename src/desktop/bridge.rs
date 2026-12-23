@@ -93,11 +93,13 @@ impl Desk {
         if self.host.revision() == self.revision {
             return;
         }
+        // Compare against the previous layout, including the last delta before completion.
+        let at_end = self.history.max_offset().height + self.history.offset().y <= px(2.);
         if let Err(e) = self.sync_view(self.selected_id()) {
             self.notice = e.to_string();
             return;
         }
-        if self.running() {
+        if at_end {
             self.history.scroll_to_bottom();
         }
         let mut remaining = Vec::new();
