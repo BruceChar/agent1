@@ -24,6 +24,14 @@ impl Adapter for Codex {
     }
 
     async fn open(&self, options: OpenSession) -> Result<Box<dyn AgentSession>> {
+        self.open_configured(options, false).await
+    }
+
+    async fn open_configured(
+        &self,
+        options: OpenSession,
+        read_only: bool,
+    ) -> Result<Box<dyn AgentSession>> {
         let mut rpc = Rpc::spawn(
             &self.0,
             &["app-server".into(), "--stdio".into()],
@@ -32,8 +40,11 @@ impl Adapter for Codex {
         )?;
         rpc.call("initialize", json!({"clientInfo":{"name":"agent_one","title":"Agent One","version":env!("CARGO_PKG_VERSION")}})).await?;
         rpc.notify("initialized", json!({})).await?;
-        let mut params =
-            json!({"cwd":options.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
+        let mut params = if read_only {
+            json!({"cwd":options.cwd,"approvalPolicy":"never","sandbox":"read-only"})
+        } else {
+            json!({"cwd":options.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"})
+        };
         if let Some(model) = options.model {
             params["model"] = json!(model);
         }
@@ -46,11 +57,16 @@ impl Adapter for Codex {
         };
         let r = rpc.call(method, params).await?;
         let thread = required(&r["thread"]["id"])?.to_owned();
-        Ok(Box::new(Session { rpc, thread }))
+        Ok(Box::new(Session {
+            rpc,
+            thread,
+            read_only,
+        }))
     }
 }
 
 struct Session {
+    read_only: bool,
     rpc: Rpc,
     thread: String,
 }
@@ -67,12 +83,25 @@ impl AgentSession for Session {
         controls: &mut mpsc::Receiver<Control>,
         emit: Emit<'_>,
     ) -> Result<Outcome> {
+        self.prompt_with_images(text, Vec::new(), controls, emit)
+            .await
+    }
+
+    async fn prompt_with_images(
+        &mut self,
+        text: String,
+        images: Vec<PathBuf>,
+        controls: &mut mpsc::Receiver<Control>,
+        emit: Emit<'_>,
+    ) -> Result<Outcome> {
         let rpc = &mut self.rpc;
+        let mut input = vec![json!({"type":"text","text":text})];
+        for path in images {
+            anyhow::ensure!(path.is_absolute() && path.is_file(), "图片已失效");
+            input.push(json!({"type":"localImage","path":path}));
+        }
         let start = rpc
-            .request(
-                "turn/start",
-                json!({"threadId":self.thread,"input":[{"type":"text","text":text}]}),
-            )
+            .request("turn/start", json!({"threadId":self.thread,"input":input}))
             .await?;
         let mut turn = None;
         let mut interrupt = false;
@@ -118,6 +147,10 @@ impl AgentSession for Session {
                     render_item(&p["item"], method == "item/completed", emit)?
                 }
                 "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    if self.read_only {
+                        rpc.reply(&msg["id"], json!({"decision":"decline"})).await?;
+                        continue;
+                    }
                     let title = if method.contains("commandExecution") {
                         "执行命令"
                     } else {

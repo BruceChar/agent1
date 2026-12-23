@@ -1,0 +1,350 @@
+use anyhow::{Context, Result, ensure};
+use chrono::{Datelike, Local, NaiveDateTime, NaiveTime, Timelike};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Bot {
+    pub name: String,
+    pub instructions: String,
+    pub skills: Vec<String>,
+    pub servers: Vec<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub summary: String,
+    pub body: String,
+    pub enabled: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Server {
+    pub name: String,
+    pub address: String,
+    pub env: String,
+    pub tools: Vec<String>,
+    pub enabled: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Job {
+    #[serde(default)]
+    pub root: PathBuf,
+    pub name: String,
+    pub bot: usize,
+    pub prompt: String,
+    pub time: String,
+    pub period: usize,
+    pub active: bool,
+    pub since: i64,
+    pub status: String,
+}
+pub const PERIODS: [&str; 3] = ["每天", "工作日", "每周一"];
+
+impl Job {
+    // A missed slot can be caught up later on the same local date. Never replay a backlog.
+    pub fn due(&self, now: NaiveDateTime) -> bool {
+        let Ok(t) = NaiveTime::parse_from_str(&self.time, "%H:%M") else {
+            return false;
+        };
+        let d = now.weekday().number_from_monday();
+        let slot = now.date().and_time(t);
+        self.active
+            && (self.period == 0 || self.period == 1 && d <= 5 || self.period == 2 && d == 1)
+            && now >= slot
+            && slot.and_utc().timestamp() > self.since
+    }
+    pub fn mark(&mut self, now: NaiveDateTime, msg: &str) {
+        self.since = now.and_utc().timestamp();
+        self.status = format!("{} · {msg}", now.format("%m/%d %H:%M"))
+    }
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+        self.mark(
+            Local::now().naive_local().with_second(0).unwrap(),
+            if active { "已开启" } else { "已暂停" },
+        );
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Turn {
+    pub id: String,
+    pub events: Vec<Value>,
+    #[serde(default)]
+    pub references: Vec<String>,
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    pub question: String,
+    pub answer: String,
+    pub status: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub archived: bool,
+    pub running: bool,
+    pub waiting: bool,
+    pub model: Model,
+    #[serde(default)]
+    pub root: PathBuf,
+    pub name: String,
+    pub bot: usize,
+    pub turns: Vec<Turn>,
+}
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Engine {
+    #[default]
+    Codex,
+    Dsh,
+    Acp,
+    Http,
+}
+fn legacy_engine() -> Engine {
+    Engine::Http
+}
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Model {
+    #[serde(default = "legacy_engine")]
+    pub engine: Engine,
+    #[serde(default)]
+    pub bin: String,
+    #[serde(default)]
+    pub writable: bool,
+    pub endpoint: String,
+    pub model: String,
+    pub key_env: String,
+}
+impl Model {
+    pub fn adapter(&self) -> &'static str {
+        match self.engine {
+            Engine::Codex => "codex",
+            Engine::Dsh => "dsh",
+            Engine::Http => "http",
+            Engine::Acp => "acp",
+        }
+    }
+    pub fn configured(&self) -> bool {
+        self.engine != Engine::Http || !self.endpoint.is_empty()
+    }
+    pub fn label(&self) -> String {
+        if self.engine == Engine::Acp {
+            return "ACP · 按需审批".into();
+        }
+        if self.engine == Engine::Http {
+            return self.model.clone();
+        }
+        let mode = if self.writable {
+            "工作区可写"
+        } else {
+            "只读"
+        };
+        let engine = if self.engine == Engine::Dsh {
+            "DeepSeek Harness"
+        } else {
+            "Codex"
+        };
+        format!("{engine} · {mode}")
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Workspace {
+    #[serde(default)]
+    pub root: PathBuf,
+    pub model: Model,
+    pub bots: Vec<Bot>,
+    pub skills: Vec<Skill>,
+    pub servers: Vec<Server>,
+    #[serde(skip)]
+    pub threads: Vec<Thread>,
+    pub jobs: Vec<Job>,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        let bot = |name: &str, prompt: &str, skill: Option<&str>| Bot {
+            name: name.into(),
+            instructions: prompt.into(),
+            skills: skill.into_iter().map(str::to_string).collect(),
+            servers: vec![],
+        };
+        Self {
+            root: PathBuf::new(),
+            model: Model::default(),
+            bots: vec![
+                bot(
+                    "通用助手",
+                    "依据用户提供的内容作答。区分已知事实与推测。",
+                    None,
+                ),
+                bot("会议助手", "协助用户整理会议内容。", Some("meeting-notes")),
+                bot(
+                    "研究助手",
+                    "比较用户提供的资料，说明证据与反例。",
+                    Some("source-review"),
+                ),
+            ],
+            skills: vec![
+                Skill {
+                    name: "meeting-notes".into(),
+                    summary: "会议纪要 · 提取行动项".into(),
+                    body: "按决策、待办、负责人、期限整理，缺失项标注待确认。".into(),
+                    enabled: true,
+                },
+                Skill {
+                    name: "source-review".into(),
+                    summary: "资料比对 · 核对依据".into(),
+                    body: concat!(
+                        "核对各资料的时点、对象和比较条件。",
+                        "给出共识、冲突与需要补证的地方，避免虚构引用。"
+                    )
+                    .into(),
+                    enabled: true,
+                },
+            ],
+            servers: vec![],
+            jobs: vec![],
+            threads: vec![],
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Profile {
+    pub model: Model,
+    pub bot: usize,
+}
+
+impl Workspace {
+    pub fn validate(&mut self) -> Result<()> {
+        ensure!(
+            !self.bots.is_empty()
+                && self
+                    .jobs
+                    .iter()
+                    .all(|j| j.bot < self.bots.len() && j.period < PERIODS.len()),
+            "工作台设置不完整"
+        );
+        for job in &mut self.jobs {
+            if job.status.ends_with(" · 执行中") {
+                job.status = "上次运行中断".into();
+            }
+        }
+        Ok(())
+    }
+    pub fn instructions(&self, bot: usize) -> Result<String> {
+        let b = self.bots.get(bot).context("找不到 Bot")?;
+        let mut system = b.instructions.clone();
+        for id in &b.skills {
+            let skill = self
+                .skills
+                .iter()
+                .find(|s| &s.name == id && s.enabled)
+                .with_context(|| format!("请启用技能 {id} 或解除绑定"))?;
+            system.push_str(&format!("\n技能 {}：\n{}", id, skill.body));
+        }
+        Ok(system)
+    }
+    pub fn set_model(&mut self, new: Model) {
+        if self.model != new {
+            for j in &mut self.jobs {
+                j.set_active(false)
+            }
+        }
+        self.model = new;
+    }
+}
+
+#[derive(Deserialize)]
+struct Header {
+    name: String,
+    description: String,
+}
+pub fn import_skill(path: &Path) -> Result<Skill> {
+    let p = if path.is_dir() {
+        path.join("SKILL.md")
+    } else {
+        path.to_owned()
+    };
+    ensure!(
+        p.file_name().is_some_and(|s| s == "SKILL.md"),
+        "请选择 SKILL.md 或其所在目录"
+    );
+    ensure!(fs::metadata(&p)?.len() <= 131072, "技能文件过大");
+    let raw = fs::read_to_string(p)?.replace("\r\n", "\n");
+    let (head, body) = raw
+        .trim_start_matches('\u{feff}')
+        .strip_prefix("---\n")
+        .and_then(|s| s.split_once("\n---\n"))
+        .context("未找到技能的 YAML 头部")?;
+    let h: Header = serde_yaml::from_str(head)?;
+    ensure!(
+        !h.name.is_empty()
+            && h.name.len() <= 64
+            && !h.description.trim().is_empty()
+            && !body.trim().is_empty(),
+        "技能缺少名称、用途或正文"
+    );
+    Ok(Skill {
+        name: h.name,
+        summary: h.description,
+        body: body.trim().into(),
+        enabled: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_replay() {
+        let time = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+        let mut j = Job {
+            root: PathBuf::new(),
+            name: "周报".into(),
+            bot: 0,
+            prompt: "执行".into(),
+            time: "09:00".into(),
+            period: 1,
+            active: true,
+            since: 0,
+            status: String::new(),
+        };
+        let n = time("2026-12-21 09:03");
+        assert!(!j.due(time("2026-12-20 10:00")));
+        assert!(j.due(n));
+        j.mark(n, "完成");
+        assert!(!j.due(n));
+        assert!(j.due(time("2026-12-22 09:01")));
+    }
+    #[test]
+    fn disabled_skill_blocks() {
+        let mut w = Workspace::default();
+        w.threads.push(Thread {
+            bot: 1,
+            ..Default::default()
+        });
+        assert!(w.instructions(1).is_ok());
+        w.skills[0].enabled = false;
+        assert!(w.instructions(1).is_err());
+    }
+    #[test]
+    fn import_only_and_reopen() {
+        let d = std::env::temp_dir().join(format!("ade-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join("SKILL.md"),
+            "---\r\nname: test\r\ndescription: 测试\r\n---\r\n正文",
+        )
+        .unwrap();
+        let mut w = Workspace::default();
+        w.skills.push(import_skill(&d).unwrap());
+        let saved = serde_json::to_vec(&w).unwrap();
+        assert!(!serde_json::from_slice::<Workspace>(&saved).unwrap().skills[2].enabled);
+        fs::remove_file(d.join("SKILL.md")).unwrap();
+
+        let _ = fs::remove_dir(d);
+    }
+}

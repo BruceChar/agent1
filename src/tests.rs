@@ -164,7 +164,7 @@ fn reopen_keeps_session_but_expires_orphaned_permissions() {
     let pid = store.project(temp.path()).unwrap();
     let sid = store.create(&pid, "test", None).unwrap();
     store.remote(&sid, "remote-id").unwrap();
-    store.begin(&sid, "one").unwrap();
+    store.begin(&sid, "one", &[]).unwrap();
     store
         .event(
             &sid,

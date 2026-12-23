@@ -6,18 +6,21 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 #[derive(Serialize)]
 pub struct Changes {
-    branch: String,
-    files: Vec<Change>,
+    pub branch: String,
+    pub files: Vec<Change>,
 }
 
 #[derive(Serialize)]
-struct Change {
-    path: String,
-    status: String,
+pub struct Change {
+    pub path: String,
+    pub status: String,
 }
 
 async fn git(root: &Path, args: &[&str], no_index: bool) -> Result<String> {
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command
         .current_dir(root)
         .args([
             "--no-pager",
@@ -166,6 +169,8 @@ mod tests {
         let src = repo.join("src");
         fs::create_dir_all(&src)?;
         git(&repo, &["init", "-b", "main"], false).await?;
+        // Keep this fixture independent of the user's checkout line-ending settings.
+        git(&repo, &["config", "core.autocrlf", "false"], false).await?;
         let file = src.join("a [1].rs");
         fs::write(&file, "before\n")?;
         git(&repo, &["add", "."], false).await?;

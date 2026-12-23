@@ -1,8 +1,15 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --locked --release --bin agent-one
-target="${CARGO_TARGET_DIR:-target}/release"
+mode=release
+if [ "${1:-}" = --preview ]; then
+  mode=debug
+  cargo build --locked --bin agent-one
+else
+  cargo build --locked --release --bin agent-one
+fi
+root="${CARGO_TARGET_DIR:-target}"
+target="$root/$mode"
 app="$target/Agent One.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$target/agent-one" "$app/Contents/MacOS/agent-one"
@@ -25,3 +32,5 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify "$app"
 printf '%s\n' "$app"
+
+ditto -c -k --keepParent "$app" "$root/Agent-One-macOS.zip"

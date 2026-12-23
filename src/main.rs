@@ -1,8 +1,7 @@
-mod api;
-mod git;
-mod store;
-mod workbench;
-
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+use agent_one::{agent, api, store, workbench};
+#[cfg(any(windows, target_os = "macos"))]
+mod desktop;
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -29,6 +28,9 @@ struct Cli {
     /// 仅启动浏览器版，输出本机访问链接
     #[arg(long)]
     web: bool,
+    /// Start the native renderer and close after initialization (CI).
+    #[arg(long, hide = true, conflicts_with = "web", requires = "data_dir")]
+    smoke_test: bool,
     /// 本机端口，默认自动分配
     #[arg(long, default_value = "0")]
     port: u16,
@@ -49,6 +51,11 @@ struct Cli {
 fn executable(path: PathBuf) -> Result<PathBuf> {
     if path.components().count() > 1 {
         return Ok(path.canonicalize()?);
+    }
+    if path == std::path::Path::new("codex") {
+        if let Ok(bin) = agent::executable("", "codex") {
+            return Ok(bin);
+        }
     }
     #[cfg(target_os = "macos")]
     if path == std::path::Path::new("codex") {
@@ -92,12 +99,19 @@ fn main() -> Result<()> {
         Some(path) => store.project(&path)?,
         None => {
             let cwd = std::env::current_dir()?;
+            if let Some(last) = store.latest_project()? {
+                last
+            } else
             // Finder launches bundles at the filesystem root, which must never
             // become the implicit writable workspace.
             if cwd.parent().is_some() {
                 store.project(&cwd)?
             } else {
-                store.latest_project()?.unwrap_or_default()
+                {
+                    let folder = data.join("workspace");
+                    fs::create_dir_all(&folder)?;
+                    store.project(&folder)?
+                }
             }
         }
     };
@@ -110,6 +124,11 @@ fn main() -> Result<()> {
     }
     let host = Workbench::new(store, adapters);
     let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(any(windows, target_os = "macos"))]
+    if !cli.web {
+        let _entered = runtime.enter();
+        return desktop::run(host, data, project, cli.smoke_test);
+    }
     let listener = runtime.block_on(TcpListener::bind(("127.0.0.1", cli.port)))?;
     let address = listener.local_addr()?.to_string();
     let token = id();
@@ -122,10 +141,6 @@ fn main() -> Result<()> {
         project,
     });
     let server = runtime.spawn(async move { axum::serve(listener, app).await });
-    #[cfg(target_os = "macos")]
-    if !cli.web {
-        return desktop(url);
-    }
     println!("Agent One  {url}");
     runtime.block_on(async {
         tokio::select! {
@@ -135,39 +150,3 @@ fn main() -> Result<()> {
         Ok(())
     })
 }
-
-#[cfg(target_os = "macos")]
-fn desktop(url: String) -> Result<()> {
-    use tao::{
-        dpi::LogicalSize,
-        event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoop},
-        window::WindowBuilder,
-    };
-    let event_loop = EventLoop::new();
-    let window = WindowBuilder::new()
-        .with_title("Agent One")
-        .with_inner_size(LogicalSize::new(1410, 900))
-        .with_min_inner_size(LogicalSize::new(820, 560))
-        .build(&event_loop)?;
-    let root = url.split('#').next().unwrap().to_owned();
-    let webview = wry::WebViewBuilder::new()
-        .with_url(&url)
-        .with_navigation_handler(move |dest| dest.split('#').next() == Some(root.as_str()))
-        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-        .build(&window)?;
-    event_loop.run(move |event, _, flow| {
-        let _ = (&webview, &window);
-        *flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *flow = ControlFlow::Exit;
-        }
-    });
-}
-
-#[cfg(test)]
-mod tests;

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::domain::{Engine, Model, Profile, Thread, Turn, Workspace};
 use agent_adapter::{Event, OpenSession, Outcome};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -31,6 +32,16 @@ impl Store {
                 kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT '', can_allow INTEGER DEFAULT 0,
                 created INTEGER DEFAULT (unixepoch()), PRIMARY KEY(session,item)
+            );
+            CREATE TABLE IF NOT EXISTS desktop_settings (
+                id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS session_profiles (
+                session TEXT PRIMARY KEY REFERENCES sessions(id), body TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS attachments (
+                session TEXT NOT NULL, item TEXT NOT NULL, refs TEXT NOT NULL, outputs TEXT NOT NULL,
+                PRIMARY KEY(session,item), FOREIGN KEY(session,item) REFERENCES messages(session,item)
             );
             CREATE INDEX IF NOT EXISTS pending_requests ON messages(session)
                 WHERE kind='permission' AND status='pending';
@@ -113,7 +124,8 @@ impl Store {
         Ok(())
     }
 
-    pub fn begin(&mut self, sid: &str, prompt: &str) -> Result<()> {
+    pub fn begin(&mut self, sid: &str, prompt: &str, refs: &[String]) -> Result<String> {
+        let item = id();
         let tx = self.0.transaction()?;
         let title: String = prompt
             .split_whitespace()
@@ -129,10 +141,16 @@ impl Store {
         )?;
         tx.execute(
             "INSERT INTO messages(session,item,kind,text) VALUES(?,?,'user',?)",
-            params![sid, id(), prompt],
+            params![sid, item, prompt],
         )?;
+        if !refs.is_empty() {
+            tx.execute(
+                "INSERT INTO attachments VALUES(?,?,?,'[]')",
+                params![sid, item, serde_json::to_string(refs)?],
+            )?;
+        }
         tx.commit()?;
-        Ok(())
+        Ok(item)
     }
 
     pub fn event(&self, sid: &str, turn: &str, event: Event) -> Result<()> {
@@ -245,5 +263,161 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"projects":projects,"sessions":sessions,"messages":messages}))
+    }
+
+    pub fn settings(&self) -> Result<Workspace> {
+        let raw: Option<String> = self
+            .0
+            .query_row("SELECT body FROM desktop_settings WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let mut w: Workspace = raw
+            .map(|b| serde_json::from_str(&b))
+            .transpose()?
+            .unwrap_or_default();
+        w.validate()?;
+        Ok(w)
+    }
+    pub fn save_settings(&self, w: &Workspace) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO desktop_settings VALUES(1,?)",
+            [serde_json::to_string(w)?],
+        )?;
+        Ok(())
+    }
+    pub fn create_native(&mut self, project: &str, p: &Profile) -> Result<String> {
+        let tx = self.0.transaction()?;
+        let sid = id();
+        let model = (!p.model.model.is_empty()).then_some(&p.model.model);
+        tx.execute(
+            "INSERT INTO sessions(id,project,adapter,model,title) VALUES(?,?,?,?,'新会话')",
+            params![sid, project, p.model.adapter(), model],
+        )?;
+        tx.execute(
+            "INSERT INTO session_profiles VALUES(?,?)",
+            params![sid, serde_json::to_string(p)?],
+        )?;
+        tx.commit()?;
+        Ok(sid)
+    }
+    pub fn profile(&self, sid: &str) -> Result<Option<Profile>> {
+        let raw: Option<String> = self
+            .0
+            .query_row(
+                "SELECT body FROM session_profiles WHERE session=?",
+                [sid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+    pub fn add_outputs(&self, sid: &str, item: &str, paths: &[String]) -> Result<()> {
+        for path in paths {
+            self.0.execute(
+                "INSERT INTO attachments VALUES(?,?,'[]',json_array(?))
+                ON CONFLICT(session,item) DO UPDATE SET outputs=json_insert(outputs,'$[#]',?)
+                WHERE NOT EXISTS(SELECT 1 FROM json_each(outputs) WHERE value=?)",
+                params![sid, item, path, path, path],
+            )?;
+        }
+        Ok(())
+    }
+    // Session and message IDs are the same across the web and native views.
+    pub fn threads(
+        &self,
+        selected: Option<&str>,
+        running: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Thread>> {
+        let mut rows=self.0.prepare("SELECT s.id,s.title,p.path,s.archived,s.adapter,s.model,f.body,
+            EXISTS(SELECT 1 FROM messages WHERE session=s.id AND kind='permission' AND status='pending')
+            FROM sessions s JOIN projects p ON s.project=p.id LEFT JOIN session_profiles f ON f.session=s.id
+            ORDER BY s.updated DESC,s.rowid DESC")?;
+        let mut sessions = vec![];
+        let mut rows = rows.query([])?;
+        while let Some(r) = rows.next()? {
+            let id: String = r.get(0)?;
+            let profile = if let Some(raw) = r.get::<_, Option<String>>(6)? {
+                serde_json::from_str::<Profile>(&raw)?
+            } else {
+                Profile {
+                    bot: 0,
+                    model: Model {
+                        engine: if r.get::<_, String>(4)? == "acp" {
+                            Engine::Acp
+                        } else {
+                            Engine::Codex
+                        },
+                        model: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        writable: true,
+                        ..Default::default()
+                    },
+                }
+            };
+            let active = running(&id);
+            let turns = if Some(id.as_str()) == selected {
+                self.turns(&id, active)?
+            } else {
+                vec![]
+            };
+            sessions.push(Thread {
+                id,
+                name: r.get(1)?,
+                root: PathBuf::from(r.get::<_, String>(2)?),
+                archived: r.get(3)?,
+                waiting: r.get(7)?,
+                model: profile.model,
+                bot: profile.bot,
+                running: active,
+                turns,
+            });
+        }
+        Ok(sessions)
+    }
+    pub fn turns(&self, sid: &str, running: bool) -> Result<Vec<Turn>> {
+        let mut stmt=self.0.prepare("SELECT m.item,kind,title,text,status,can_allow,a.refs,a.outputs FROM messages m
+            LEFT JOIN attachments a ON a.session=m.session AND a.item=m.item WHERE m.session=? ORDER BY m.rowid")?;
+        let mut rows = stmt.query([sid])?;
+        let mut turns: Vec<Turn> = vec![];
+        while let Some(r) = rows.next()? {
+            let kind: String = r.get(1)?;
+            let text: String = r.get(3)?;
+            if kind == "user" {
+                let files = |idx: usize| -> Result<Vec<String>> {
+                    Ok(r.get::<_, Option<String>>(idx)?
+                        .map(|b| serde_json::from_str(&b))
+                        .transpose()?
+                        .unwrap_or_default())
+                };
+                turns.push(Turn {
+                    id: r.get(0)?,
+                    question: text,
+                    references: files(6)?,
+                    outputs: files(7)?,
+                    status: "完成".into(),
+                    ..Default::default()
+                });
+            } else if let Some(t) = turns.last_mut() {
+                match kind.as_str(){
+                    "assistant"=>{if !t.answer.is_empty(){t.answer.push_str("\n\n");}t.answer.push_str(&text)},
+                    "error"|"info"=>t.status=text,
+                    _=>t.events.push(json!({"id":r.get::<_,String>(0)?,"kind":kind,"title":r.get::<_,String>(2)?,"text":text,"status":r.get::<_,String>(4)?,"can_allow":r.get::<_,bool>(5)?}))
+                }
+            }
+        }
+        if running && let Some(t) = turns.last_mut() {
+            t.status = "执行中".into();
+        }
+        Ok(turns)
+    }
+    pub fn history(&self, sid: &str) -> Result<Vec<Value>> {
+        let mut stmt=self.0.prepare("SELECT kind,text FROM messages WHERE session=? AND kind IN ('user','assistant') ORDER BY rowid DESC LIMIT 16")?;
+        let mut messages = stmt
+            .query_map([sid], |r| {
+                Ok(json!({"role":r.get::<_,String>(0)?,"content":r.get::<_,String>(1)?}))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        messages.reverse();
+        Ok(messages)
     }
 }
