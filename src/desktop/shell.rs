@@ -11,6 +11,7 @@ const PAPER: u32 = 0xf7f7f7;
 type Location = (PathBuf, Option<usize>);
 
 pub(super) struct Navigation {
+    logo: Arc<Image>,
     pub projects: Vec<PathBuf>,
     collapsed: HashSet<PathBuf>,
     pub searching: bool,
@@ -42,6 +43,10 @@ impl Navigation {
             cx.notify()
         });
         Self {
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../icons/icon.png").to_vec(),
+            )),
             projects: vec![],
             collapsed: Default::default(),
             searching: false,
@@ -55,6 +60,13 @@ impl Navigation {
             forward: vec![],
             replay: false,
         }
+    }
+
+    fn logo(&self, size: Pixels) -> Img {
+        img(self.logo.clone())
+            .debug_selector(|| "agent-one-logo".into())
+            .flex_none()
+            .size(size)
     }
 }
 
@@ -98,7 +110,7 @@ fn age(updated: i64, now: i64) -> String {
 
 impl Desk {
     pub(super) fn rail(&self, view: Pixels, panel: bool) -> Option<Pixels> {
-        let space = view - if panel { px(312.) } else { px(0.) };
+        let space = view - if panel { px(PANEL_WIDTH) } else { px(0.) };
         (self.sidebar && space >= px(714.)).then(|| self.nav.width.min(space - px(488.)))
     }
 
@@ -343,6 +355,7 @@ impl Desk {
                     .min_w_0()
                     .px(px(18.))
                     .gap_2()
+                    .when(!sidebar, |d| d.child(self.nav.logo(px(22.))))
                     .child(
                         div()
                             .min_w_0()
@@ -633,6 +646,17 @@ impl Desk {
             .bg(rgb(PAPER))
             .border_r_1()
             .border_color(rgb(RULE))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(46.))
+                    .pl(px(10.))
+                    .gap(px(10.))
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.nav.logo(px(29.)))
+                    .child("Agent One"),
+            )
             .child(nav)
             .child(section)
             .when(self.nav.searching, |d| {

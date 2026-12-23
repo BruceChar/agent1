@@ -40,6 +40,7 @@ const RULE: u32 = 0xe6e6e6;
 const FAINT: u32 = 0xf4f4f4;
 const SELECT: u32 = 0xe9e9e9;
 const WHITE: u32 = 0xffffff;
+const PANEL_WIDTH: f32 = 312.;
 const FONT: &str = if cfg!(target_os = "macos") {
     "PingFang SC"
 } else {
@@ -383,7 +384,8 @@ impl Desk {
 impl Render for Desk {
     fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.explorer.visible && self.view == Page::Chat;
-        let rail = self.rail(win.viewport_size().width, panel);
+        let width = win.viewport_size().width;
+        let rail = self.rail(width, panel);
         let top = self.title_bar(rail.is_some(), rail.unwrap_or_default(), panel, cx);
         let mut main = col().h_full().min_w_0().flex_1().bg(rgb(WHITE));
         if !self.notice.is_empty() {
@@ -399,7 +401,14 @@ impl Render for Desk {
             )
         }
         if self.view == Page::Chat {
-            main = main.child(div().flex_1().min_h_0().child(self.chat(win, cx)))
+            let chat_width =
+                width - rail.unwrap_or_default() - if panel { px(PANEL_WIDTH) } else { px(0.) };
+            main = main.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.chat(chat_width, win, cx)),
+            )
         } else {
             main = main.child(
                 div()

@@ -122,7 +122,7 @@ impl Desk {
         }
     }
 
-    pub(super) fn chat(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn chat(&mut self, width: Pixels, w: &Window, cx: &mut Context<Self>) -> Div {
         let configured = self.model().configured();
         let mut surface = col()
             .w_full()
@@ -312,7 +312,8 @@ impl Desk {
                 |s, w, cx| s.edit(Page::Tool, None, w, cx),
             ));
         }
-        let mut right = self.inference_bar(row().gap(px(2.)), cx);
+        bar = self.inference_bar(bar, width < px(560.), cx);
+        let mut right = row().gap(px(2.));
         let active = self.busy.is_some() || self.running();
         let empty = self.composer.read(cx).value().trim().is_empty();
         if self.running() && !empty && self.busy.is_none() {
