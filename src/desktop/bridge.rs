@@ -53,6 +53,8 @@ impl Desk {
             let mut model = self.state.model.clone();
             if job.is_some() {
                 model.writable = false;
+            } else if let Some(choice) = &self.state.chat_choice {
+                model.apply_inference(choice.clone())?;
             }
             let project = self.host.add_project(root)?;
             self.host.create_native(&project, &Profile { model, bot })?

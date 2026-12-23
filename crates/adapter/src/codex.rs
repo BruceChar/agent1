@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -11,6 +11,98 @@ use crate::{
 };
 
 pub struct Codex(pub PathBuf);
+
+#[derive(Clone, Debug, Default)]
+pub struct ModelCatalog {
+    pub options: Vec<ModelOption>,
+    pub configured_model: Option<String>,
+    pub configured_effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub is_default: bool,
+}
+
+fn nonempty(v: &Value) -> Option<&str> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+impl ModelCatalog {
+    fn add_page(&mut self, page: &Value) -> Result<()> {
+        let Some(data) = page["data"].as_array() else {
+            bail!("Codex 返回的模型列表无效");
+        };
+        for item in data {
+            if item["hidden"] == true {
+                continue;
+            }
+            let Some(id) = nonempty(&item["model"]).or_else(|| nonempty(&item["id"])) else {
+                continue;
+            };
+            if self.options.iter().any(|m| m.id == id) {
+                continue;
+            }
+            let mut efforts = vec![];
+            for e in item["supportedReasoningEfforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(value) = nonempty(&e["reasoningEffort"]).or_else(|| nonempty(e))
+                    && !efforts.iter().any(|v| v == value)
+                {
+                    efforts.push(value.to_string());
+                }
+            }
+            let default_effort = nonempty(&item["defaultReasoningEffort"])
+                .filter(|e| efforts.iter().any(|v| v == e))
+                .map(str::to_owned);
+            self.options.push(ModelOption {
+                id: id.into(),
+                name: nonempty(&item["displayName"]).unwrap_or(id).into(),
+                efforts,
+                default_effort,
+                is_default: item["isDefault"] == true,
+            });
+        }
+        Ok(())
+    }
+    pub fn default_model(&self) -> Option<&str> {
+        self.configured_model.as_deref().or_else(|| {
+            self.options
+                .iter()
+                .find(|m| m.is_default)
+                .map(|m| m.id.as_str())
+        })
+    }
+    pub fn find(&self, id: &str) -> Option<&ModelOption> {
+        let id = if id.is_empty() {
+            self.default_model()?
+        } else {
+            id
+        };
+        self.options.iter().find(|m| m.id == id)
+    }
+}
+
+impl Codex {
+    async fn connect(&self, cwd: &Path) -> Result<Rpc> {
+        let mut rpc = Rpc::spawn(
+            &self.0,
+            &["app-server".into(), "--stdio".into()],
+            cwd,
+            false,
+        )?;
+        rpc.call("initialize", json!({"clientInfo":{"name":"agent_one","title":"Agent One","version":env!("CARGO_PKG_VERSION")}})).await?;
+        rpc.notify("initialized", json!({})).await?;
+        Ok(rpc)
+    }
+}
 
 #[async_trait]
 impl Adapter for Codex {
@@ -27,19 +119,41 @@ impl Adapter for Codex {
         self.open_configured(options, false).await
     }
 
+    async fn models(&self, cwd: &Path) -> Result<ModelCatalog> {
+        let mut rpc = self.connect(cwd).await?;
+        let mut models = ModelCatalog::default();
+        let mut req = json!({"limit":100,"includeHidden":false});
+        let mut cursors = std::collections::HashSet::new();
+        loop {
+            let page = rpc.call("model/list", req.clone()).await?;
+            models.add_page(&page)?;
+            let Some(next) = nonempty(&page["nextCursor"]) else {
+                break;
+            };
+            anyhow::ensure!(
+                cursors.insert(next.to_string()) && cursors.len() < 50,
+                "模型列表分页异常"
+            );
+            req["cursor"] = json!(next);
+        }
+        // Older servers may lack config/read. A valid catalog is still usable.
+        if let Ok(config) = rpc
+            .call("config/read", json!({"includeLayers":false,"cwd":cwd}))
+            .await
+        {
+            models.configured_model = nonempty(&config["config"]["model"]).map(str::to_owned);
+            models.configured_effort =
+                nonempty(&config["config"]["model_reasoning_effort"]).map(str::to_owned);
+        }
+        Ok(models)
+    }
+
     async fn open_configured(
         &self,
         options: OpenSession,
         read_only: bool,
     ) -> Result<Box<dyn AgentSession>> {
-        let mut rpc = Rpc::spawn(
-            &self.0,
-            &["app-server".into(), "--stdio".into()],
-            &options.cwd,
-            false,
-        )?;
-        rpc.call("initialize", json!({"clientInfo":{"name":"agent_one","title":"Agent One","version":env!("CARGO_PKG_VERSION")}})).await?;
-        rpc.notify("initialized", json!({})).await?;
+        let mut rpc = self.connect(&options.cwd).await?;
         let mut params = if read_only {
             json!({"cwd":options.cwd,"approvalPolicy":"never","sandbox":"read-only"})
         } else {
@@ -61,11 +175,15 @@ impl Adapter for Codex {
             rpc,
             thread,
             read_only,
+            model: None,
+            effort: None,
         }))
     }
 }
 
 struct Session {
+    model: Option<String>,
+    effort: Option<String>,
     read_only: bool,
     rpc: Rpc,
     thread: String,
@@ -75,6 +193,12 @@ struct Session {
 impl AgentSession for Session {
     fn remote_id(&self) -> &str {
         &self.thread
+    }
+
+    fn set_inference(&mut self, model: Option<String>, effort: Option<String>) -> Result<()> {
+        self.model = model;
+        self.effort = effort;
+        Ok(())
     }
 
     async fn prompt(
@@ -100,9 +224,14 @@ impl AgentSession for Session {
             anyhow::ensure!(path.is_absolute() && path.is_file(), "图片已失效");
             input.push(json!({"type":"localImage","path":path}));
         }
-        let start = rpc
-            .request("turn/start", json!({"threadId":self.thread,"input":input}))
-            .await?;
+        let mut params = json!({"threadId":self.thread,"input":input});
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
+        let start = rpc.request("turn/start", params).await?;
         let mut turn = None;
         let mut interrupt = false;
         loop {

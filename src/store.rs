@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::domain::{Engine, Model, Profile, Thread, Turn, Workspace};
+use crate::domain::{Engine, Inference, Model, Profile, Thread, Turn, Workspace};
 use agent_adapter::{Event, OpenSession, Outcome};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -319,6 +319,35 @@ impl Store {
             )
             .optional()?;
         Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+    pub fn set_inference(&mut self, sid: &str, choice: Inference) -> Result<()> {
+        let (adapter, _) = self.session(sid)?;
+        let mut profile = match self.profile(sid)? {
+            Some(profile) => profile,
+            None if adapter == "codex" => Profile {
+                model: Model {
+                    writable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            None => anyhow::bail!("该会话由外部引擎管理"),
+        };
+        ensure!(profile.model.adapter() == adapter, "会话配置与引擎不匹配");
+        profile.model.apply_inference(choice)?;
+        let tx = self.0.transaction()?;
+        let model = (!profile.model.model.is_empty()).then_some(&profile.model.model);
+        tx.execute(
+            "UPDATE sessions SET model=? WHERE id=? AND archived=0",
+            params![model, sid],
+        )?;
+        tx.execute(
+            "INSERT INTO session_profiles(session,body) VALUES(?,?)
+             ON CONFLICT(session) DO UPDATE SET body=excluded.body",
+            params![sid, serde_json::to_string(&profile)?],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
     pub fn add_outputs(&self, sid: &str, item: &str, paths: &[String]) -> Result<()> {
         for path in paths {

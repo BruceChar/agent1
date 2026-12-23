@@ -222,9 +222,42 @@ async fn api_requires_local_host_origin_and_launch_token() {
     }
 }
 
+#[test]
+fn inference_compatibility_and_engine_scope() -> Result<()> {
+    use crate::domain::{Engine, Inference, Model, Workspace};
+    let mut old = serde_json::to_value(Workspace::default())?;
+    old.as_object_mut().unwrap().remove("chat_choice");
+    old["model"].as_object_mut().unwrap().remove("effort");
+    let mut state: Workspace = serde_json::from_value(old)?;
+    assert!(state.chat_choice.is_none() && state.model.effort.is_none());
+    let choice = Inference {
+        model: "primary".into(),
+        effort: Some("high".into()),
+    };
+    state.chat_choice = Some(choice.clone());
+    state.set_model(state.model.clone());
+    assert_eq!(state.chat_choice, Some(choice.clone()));
+    for engine in [Engine::Acp, Engine::Dsh, Engine::Http] {
+        assert!(choice.validate(engine).is_err());
+    }
+    state.set_model(Model {
+        engine: Engine::Http,
+        ..Default::default()
+    });
+    assert!(state.chat_choice.is_none());
+    assert!(state.model.apply_inference(choice).is_err());
+    assert!(state.model.apply_inference(Inference::default()).is_err());
+    state.model.apply_inference(Inference {
+        model: "local/model".into(),
+        effort: None,
+    })?;
+    assert_eq!(state.model.model, "local/model");
+    Ok(())
+}
+
 #[tokio::test]
 async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
-    use crate::domain::{Model, Profile};
+    use crate::domain::{Inference, Model, Profile};
     use agent_adapter::Codex;
     use std::fs;
     let dir = TempDir::new()?;
@@ -252,6 +285,16 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
     };
     let host = open()?;
     let project = host.add_project(&root)?;
+    let catalog = host.codex_models(&root, "").await?;
+    assert_eq!(catalog.options.len(), 2);
+    assert_eq!(catalog.default_model(), Some("compact"));
+    assert_eq!(catalog.configured_effort.as_deref(), Some("low"));
+    assert_eq!(catalog.find("").unwrap().efforts, ["low"]);
+    assert!(catalog.find("secret").is_none());
+    let primary = catalog.find("primary").unwrap();
+    assert_eq!(primary.name, "Primary");
+    assert_eq!(primary.efforts, ["low", "high"]);
+    assert_eq!(primary.default_effort.as_deref(), Some("low"));
     let mut settings = host.settings()?;
     settings.bots[1].name = "Notes".into();
     host.save_settings(&settings)?;
@@ -275,21 +318,37 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
     assert!(t.turns[0].events.is_empty() && !t.model.writable);
     let output = crate::files::export(&root, &t.turns[0].answer)?;
     host.add_outputs(&sid, &t.turns[0].id, &[output.clone(), output.clone()])?;
+    let choice = |model: &str, effort: &str| Inference {
+        model: model.into(),
+        effort: Some(effort.into()),
+    };
+    host.set_inference(&sid, choice("primary", "high"))?;
+    host.submit(sid.clone(), "next-turn".into())?;
+    wait(&host, &sid, false).await;
+    let t = host.threads(Some(&sid))?.pop().unwrap();
+    assert_eq!(t.turns[1].answer, "second");
+    assert_eq!(t.model.inference(), choice("primary", "high"));
+    host.set_inference(&sid, choice("compact", "low"))?;
     drop(host);
 
     let host = open()?;
     assert!(host.settings()?.threads.is_empty());
     assert_eq!(host.settings()?.bots[1].name, "Notes");
+    assert!(host.settings()?.chat_choice.is_none());
+    let restored = host.threads(None)?.pop().unwrap();
+    assert_eq!(restored.model.inference(), choice("compact", "low"));
+    assert!(!restored.model.writable);
     host.submit(sid.clone(), "continue".into())?;
     wait(&host, &sid, false).await;
     let t = host.threads(Some(&sid))?.pop().unwrap();
     assert_eq!(t.bot, 1);
-    assert_eq!(t.turns.len(), 2);
+    assert_eq!(t.turns.len(), 3);
     assert_eq!(t.turns[0].outputs, [output]);
-    assert_eq!(t.turns[1].answer, "resumed");
+    assert_eq!(t.turns[2].answer, "resumed");
     assert!(!root.join("result.md").exists());
     host.archive(&sid, true)?;
     assert!(host.threads(None)?[0].archived);
+    assert!(host.set_inference(&sid, choice("primary", "high")).is_err());
     let mut write = profile;
     write.model.writable = true;
     let writable = host.create_native(&project, &write)?;
@@ -301,6 +360,10 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
         .find(|t| t.id == writable)
         .unwrap();
     assert!(t.waiting && t.running);
+    assert!(
+        host.set_inference(&writable, choice("primary", "high"))
+            .is_err()
+    );
     let request = t.turns[0].events[0]["id"].as_str().unwrap().to_owned();
     host.control(
         &writable,

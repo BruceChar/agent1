@@ -1,6 +1,7 @@
 use agent_one::{agent, domain::*, files, mcp, wire, workbench::Workbench};
 mod bridge;
 mod explorer;
+mod inference;
 #[cfg(test)]
 mod tests;
 use anyhow::{Context as _, Result, ensure};
@@ -106,6 +107,10 @@ struct Desk {
     history: ScrollHandle,
     sidebar: bool,
     pick: bool,
+    picker: Option<inference::Picker>,
+    catalog: inference::Catalog,
+    manual_model: Entity<InputState>,
+    preload_models: bool,
     notice: String,
     busy: Option<Active>,
     tick: Instant,
@@ -252,6 +257,10 @@ impl Desk {
             history: ScrollHandle::new(),
             sidebar: true,
             pick: false,
+            picker: None,
+            catalog: Default::default(),
+            manual_model: field("", "自定义模型 ID", 1, w, cx),
+            preload_models: false,
             notice: String::new(),
             busy: None,
             tick: Instant::now(),
@@ -264,6 +273,7 @@ impl Desk {
         }
     }
     fn go(&mut self, p: Page) {
+        self.picker = None;
         self.projects = None;
         self.view = p;
         self.form = None;
@@ -592,6 +602,7 @@ impl Desk {
         Ok(())
     }
     fn send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
         if self.current.is_some_and(|i| self.state.threads[i].archived) {
             return;
         }
@@ -623,6 +634,9 @@ impl Desk {
     }
     fn poll(&mut self, cx: &mut Context<Self>) {
         self.refresh(cx);
+        if self.preload_models {
+            self.load_catalog(false, cx);
+        }
         if let Some(a) = self.busy.as_ref() {
             if a.start.elapsed() >= Duration::from_secs(120) {
                 self.stop("等待服务超时");
@@ -1027,18 +1041,22 @@ impl Desk {
             }
             surface = surface.child(menu)
         }
-        let mut bar = row().gap(px(6.)).text_size(px(12.)).child(
+        let mut bar = row().flex_wrap().gap(px(4.)).text_size(px(12.)).child(
             btn(
                 "picker",
                 b.name.clone(),
                 Some(I::Bot),
                 self.pick,
                 cx,
-                |s, _, _| s.pick = !s.pick,
+                |s, _, _| {
+                    s.picker = None;
+                    s.pick = !s.pick
+                },
             )
-            .max_w(px(160.))
+            .max_w(px(136.))
             .child(symbol(I::ChevronDown)),
         );
+        bar = self.inference_bar(bar, cx);
         if self
             .state
             .servers
@@ -1839,7 +1857,11 @@ pub fn run(host: Arc<Workbench>, dir: PathBuf, project: String, smoke: bool) -> 
                 },
                 move |win, cx| {
                     cx.activate(true);
-                    let desk = cx.new(|cx| Desk::new(host, dir, state, win, cx));
+                    let desk = cx.new(|cx| {
+                        let mut desk = Desk::new(host, dir, state, win, cx);
+                        desk.preload_models = !smoke;
+                        desk
+                    });
                     if smoke {
                         let desk = desk.clone();
                         cx.spawn(async move |cx| {

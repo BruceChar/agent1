@@ -115,9 +115,58 @@ pub struct Model {
     pub writable: bool,
     pub endpoint: String,
     pub model: String,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub key_env: String,
 }
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct Inference {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+impl Inference {
+    pub fn validate(&self, engine: Engine) -> Result<()> {
+        ensure!(
+            matches!(engine, Engine::Codex | Engine::Http),
+            "当前引擎自行选择模型"
+        );
+        ensure!(
+            self.model.len() <= 128
+                && !self.model.chars().any(char::is_control)
+                && self.model.trim() == self.model,
+            "请输入有效的模型 ID"
+        );
+        ensure!(
+            engine == Engine::Codex || !self.model.is_empty(),
+            "模型名称不能为空"
+        );
+        if let Some(effort) = &self.effort {
+            ensure!(
+                engine == Engine::Codex
+                    && !effort.is_empty()
+                    && effort.len() <= 64
+                    && !effort.chars().any(char::is_whitespace)
+                    && !effort.chars().any(char::is_control),
+                "推理深度无效"
+            );
+        }
+        Ok(())
+    }
+}
 impl Model {
+    pub fn inference(&self) -> Inference {
+        Inference {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        }
+    }
+    pub fn apply_inference(&mut self, choice: Inference) -> Result<()> {
+        choice.validate(self.engine)?;
+        self.model = choice.model;
+        self.effort = choice.effort;
+        Ok(())
+    }
     pub fn adapter(&self) -> &'static str {
         match self.engine {
             Engine::Codex => "codex",
@@ -154,6 +203,9 @@ pub struct Workspace {
     #[serde(default)]
     pub root: PathBuf,
     pub model: Model,
+    /// Interactive defaults are independent of the engine profile used by jobs.
+    #[serde(default)]
+    pub chat_choice: Option<Inference>,
     pub bots: Vec<Bot>,
     pub skills: Vec<Skill>,
     pub servers: Vec<Server>,
@@ -173,6 +225,7 @@ impl Default for Workspace {
         Self {
             root: PathBuf::new(),
             model: Model::default(),
+            chat_choice: None,
             bots: vec![
                 bot(
                     "通用助手",
@@ -249,6 +302,7 @@ impl Workspace {
     }
     pub fn set_model(&mut self, new: Model) {
         if self.model != new {
+            self.chat_choice = None;
             for j in &mut self.jobs {
                 j.set_active(false)
             }

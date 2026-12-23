@@ -14,7 +14,7 @@ use tokio::{
 
 use crate::{
     agent,
-    domain::{Engine, Profile, Thread, Workspace},
+    domain::{Engine, Inference, Profile, Thread, Workspace},
     engines::Extra,
     files,
     store::{Store, id},
@@ -22,6 +22,8 @@ use crate::{
 
 struct Input {
     text: String,
+    model: Option<String>,
+    effort: Option<String>,
     images: Vec<std::path::PathBuf>,
     read_only: bool,
 }
@@ -141,6 +143,38 @@ impl Workbench {
     pub fn settings(&self) -> Result<Workspace> {
         self.inner.lock().unwrap().store.settings()
     }
+    fn codex(&self, bin: &str) -> Result<Arc<dyn Adapter>> {
+        if bin.is_empty() {
+            return self.adapter("codex");
+        }
+        Ok(Arc::new(agent_adapter::Codex(agent::executable(
+            bin, "codex",
+        )?)))
+    }
+    pub async fn codex_models(
+        &self,
+        root: &std::path::Path,
+        bin: &str,
+    ) -> Result<agent_adapter::ModelCatalog> {
+        timeout(Duration::from_secs(15), self.codex(bin)?.models(root))
+            .await
+            .context("读取模型列表超时")?
+    }
+    pub fn set_inference(&self, sid: &str, choice: Inference) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap();
+        ensure!(
+            !inner.running.contains_key(sid),
+            "请在本轮完成后调整模型或推理深度"
+        );
+        let reset = choice.model.is_empty() || choice.effort.is_none();
+        inner.store.set_inference(sid, choice)?;
+        // Discard the live session's overrides for custom models without a known effort.
+        if reset {
+            inner.idle.remove(sid);
+        }
+        self.notify();
+        Ok(())
+    }
     pub fn save_settings(&self, w: &Workspace) -> Result<()> {
         self.inner.lock().unwrap().store.save_settings(w)
     }
@@ -193,6 +227,7 @@ impl Workbench {
         ensure!(!inner.running.contains_key(&sid), "会话正在执行");
         let (adapter, opts) = inner.store.session(&sid)?;
         let profile = inner.store.profile(&sid)?;
+        let effort = profile.as_ref().and_then(|p| p.model.effort.clone());
         let mut prefix = String::new();
         let mut reusable = true;
         let mut read_only = false;
@@ -213,11 +248,8 @@ impl Workbench {
                 })
             } else {
                 prefix = format!("{instructions}\n\n用户请求\n");
-                if p.model.engine == Engine::Codex && !p.model.bin.is_empty() {
-                    Arc::new(agent_adapter::Codex(agent::executable(
-                        &p.model.bin,
-                        "codex",
-                    )?))
+                if p.model.engine == Engine::Codex {
+                    self.codex(&p.model.bin)?
                 } else {
                     self.adapter(&adapter)?
                 }
@@ -226,6 +258,8 @@ impl Workbench {
             self.adapter(&adapter)?
         };
         let input = Input {
+            model: opts.model.clone(),
+            effort,
             text: format!("{prefix}{text}{}", data.text),
             images: data.images,
             read_only,
@@ -298,9 +332,9 @@ impl Workbench {
             *session = Some(agent);
         }
         let turn = id();
+        let session = session.as_mut().unwrap();
+        session.set_inference(input.model, input.effort)?;
         session
-            .as_mut()
-            .unwrap()
             .prompt_with_images(input.text, input.images, rx, &|event| {
                 self.inner.lock().unwrap().store.event(sid, &turn, event)?;
                 self.notify();
