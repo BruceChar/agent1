@@ -91,8 +91,8 @@ impl AgentSession for Session {
                 Incoming::Message(msg) => msg,
             };
             let p = &msg["params"];
-            if msg.get("method").is_none() && msg["id"] == request {
-                let reason = required(&msg["result"]["stopReason"])?;
+            if let Some(result) = Rpc::response(&msg, request)? {
+                let reason = required(&result["stopReason"])?;
                 if rpc.end_turn() || reason == "cancelled" {
                     return Ok(Outcome::Cancelled);
                 }

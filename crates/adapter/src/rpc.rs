@@ -102,13 +102,23 @@ impl Rpc {
     async fn read(&mut self) -> Result<Value> {
         let line = self.output.next().await.context("Agent 进程已退出")??;
         let msg: Value = serde_json::from_str(&line).context("Agent 返回无效的 JSON")?;
-        if let Some(e) = msg.get("error").filter(|_| msg.get("method").is_none()) {
+        anyhow::ensure!(msg.is_object(), "Agent 消息不是 JSON 对象");
+        Ok(msg)
+    }
+
+    // Responses may arrive after the next turn has started. Server requests
+    // also have IDs, but live in a separate namespace.
+    pub fn response(msg: &Value, id: u64) -> Result<Option<&Value>> {
+        if msg.get("method").is_some() || msg["id"] != id {
+            return Ok(None);
+        }
+        if let Some(e) = msg.get("error") {
             bail!(
                 "Agent RPC: {}",
                 e["message"].as_str().unwrap_or("unknown error")
             );
         }
-        Ok(msg)
+        Ok(Some(msg.get("result").context("RPC 缺少 result")?))
     }
 
     // Only used before prompting. Ignore history replay during resume/load.
@@ -116,8 +126,8 @@ impl Rpc {
         let id = self.request(method, params).await?;
         loop {
             let msg = self.read().await?;
-            if msg.get("method").is_none() && msg["id"] == id {
-                return msg.get("result").cloned().context("RPC 缺少 result");
+            if let Some(result) = Self::response(&msg, id)? {
+                return Ok(result.clone());
             }
             self.unsupported(&msg).await?;
         }
@@ -132,6 +142,11 @@ impl Rpc {
         no: Value,
         emit: Emit<'_>,
     ) -> Result<()> {
+        anyhow::ensure!(id.is_i64() || id.is_string(), "审批请求 ID 无效");
+        anyhow::ensure!(
+            !self.pending.values().any(|d| &d.id == id),
+            "审批请求 ID 重复"
+        );
         let request = Uuid::new_v4().to_string();
         let can_allow = yes.is_some();
         self.pending.insert(
@@ -148,6 +163,12 @@ impl Rpc {
             detail,
             can_allow,
         })
+    }
+
+    pub fn resolve(&mut self, id: &Value) -> Option<String> {
+        let key = self.pending.iter().find(|(_, d)| &d.id == id)?.0.clone();
+        self.pending.remove(&key);
+        Some(key)
     }
 
     pub fn end_turn(&mut self) -> bool {
@@ -171,7 +192,7 @@ impl Rpc {
                     Control::Cancel => {}
                     Control::Decide {request, allow} => {
                         if let Some(d) = self.pending.remove(&request) {
-                            let result = if allow { d.yes.unwrap_or(d.no) } else { d.no };
+                            let result = if allow && deadline.is_none() { d.yes.unwrap_or(d.no) } else { d.no };
                             self.reply(&d.id, result).await?;
                         }
                     }

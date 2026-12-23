@@ -46,7 +46,7 @@ expect initialize
 echo '{"id":1,"result":{}}'
 expect initialized
 expect thread/start
-echo '{"id":2,"result":{"thread":{"id":"t"}}}'
+echo '{"id":2,"result":{"thread":{"id":"t"},"sandbox":{"type":"workspaceWrite"}}}'
 expect turn/start
 echo '{"id":3,"result":{"turn":{"id":"a"}}}'
 echo '{"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"a","itemId":"i","delta":"ignore"}}'
