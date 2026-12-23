@@ -22,6 +22,12 @@ cargo run --locked -- .
 - Windows 可执行 `cargo build --release --locked` 构建 `target/release/agent-one.exe`。macOS 可执行 `bash scripts/package-macos.sh` 生成 `target/release/Agent One.app` 和 `target/Agent-One-macOS.zip`。macOS 本地签名包未做 Apple 公证。
 - [Desktop 工作流](.github/workflows/desktop.yml) 在 Windows、macOS 上分别运行工作区测试和 GPUI 测试窗口绘制，随后构建并检查 release 包。Windows 启动真实窗口。macOS 在 Intel 主机通过 `bash scripts/package-macos.sh --universal` 合并两种架构，验证程序包，在有 Metal 设备时启动真实窗口。
 
+## Codex App Server
+
+默认工作台通过独立的 Rust 适配器启动本机 Codex CLI，采用 [App Server v2](https://developers.openai.com/codex/app-server/) 的 stdio 接口。ACP v1 使用独立的 `--acp` 入口。模块和消息映射见[适配器契约](docs/adapters.md)。
+
+要让另一个受信任的本地客户端直接使用官方服务端，可将启动命令设为 `agent-one --app-server .`。可用 `--codex` 指定 CLI 绝对路径。此模式用标准输入输出传输 JSONL，不打开窗口或端口，也不读工作台数据库。客户端需自行发送 `initialize`、`initialized`，指定沙箱并处理审批。工作台的权限、Bot 和技能设置不适用于该模式。
+
 ## 桌面工作流
 
 1. 点左栏「项目」旁的加号打开目录，也可以在新会话标题下切换项目。点「项目」可改为按最近使用排列。通过「搜索」筛选项目名或会话标题，按 Enter 打开首个结果，按 Esc 退出搜索。拖动侧栏右边缘调整宽度，通过左上角箭头前进或后退。

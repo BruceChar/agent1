@@ -257,12 +257,7 @@ fn inference_compatibility_and_engine_scope() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
-    use crate::domain::{Inference, Model, Profile};
-    use agent_adapter::Codex;
-    use std::fs;
-    let dir = TempDir::new()?;
+fn fixture_codex(dir: &TempDir) -> Result<std::path::PathBuf> {
     let bin = dir
         .path()
         .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
@@ -274,6 +269,16 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
             .success(),
         "fixture build"
     );
+    Ok(bin)
+}
+
+#[tokio::test]
+async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
+    use crate::domain::{Inference, Model, Profile};
+    use agent_adapter::Codex;
+    use std::fs;
+    let dir = TempDir::new()?;
+    let bin = fixture_codex(&dir)?;
     let root = dir.path().join("project");
     fs::create_dir(&root)?;
     fs::write(root.join("brief.md"), "fixture-1234")?;
@@ -511,5 +516,122 @@ exec codex "$@"
         );
     }
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_server_routes_early_events_and_expires_withdrawn_approvals() -> Result<()> {
+    use crate::domain::Profile;
+    let dir = TempDir::new()?;
+    let host = Workbench::new(
+        Store::new(Connection::open_in_memory()?)?,
+        vec![Arc::new(agent_adapter::Codex(fixture_codex(&dir)?))],
+    );
+    let project = host.add_project(dir.path())?;
+    let mut profile = Profile::default();
+    profile.model.writable = true;
+    profile.model.model = "protocol-v2".into();
+    let sid = host.create_native(&project, &profile)?;
+    host.submit(sid.clone(), "stream".into())?;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let t = host.threads(Some(&sid))?.pop().unwrap();
+            if t.turns[0].events.iter().any(|e| e["text"] == "second") {
+                break;
+            }
+            ensure!(
+                t.running,
+                "turn ended before the current approval: {}",
+                t.turns[0].status
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let t = host.threads(Some(&sid))?.pop().unwrap();
+    let turn = &t.turns[0];
+    assert_eq!(turn.answer, "第一段第二段");
+    assert!(
+        turn.events
+            .iter()
+            .any(|e| e["title"] == "demo" && e["text"] == "abc中文" && e["status"] == "completed")
+    );
+    assert!(
+        turn.events
+            .iter()
+            .any(|e| e["text"].as_str().is_some_and(|s| s.contains("验证协议")))
+    );
+    let permissions: Vec<_> = turn
+        .events
+        .iter()
+        .filter(|e| e["kind"] == "permission")
+        .collect();
+    assert_eq!(permissions.len(), 2);
+    assert_eq!(permissions[0]["status"], "expired");
+    assert_eq!(permissions[1]["can_allow"], false);
+    let decide = |i: usize, allow| {
+        host.control(
+            &sid,
+            Control::Decide {
+                request: permissions[i]["id"].as_str().unwrap().into(),
+                allow,
+            },
+        )
+    };
+    assert!(decide(0, true).is_err());
+    assert!(decide(1, true).is_err());
+    decide(1, false)?;
+    wait(&host, &sid, false).await;
+    assert_eq!(host.threads(Some(&sid))?[0].turns[0].status, "完成");
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_server_interrupt_targets_confirmed_turn_and_ignores_late_rpc_errors() -> Result<()> {
+    let dir = TempDir::new()?;
+    let codex = agent_adapter::Codex(fixture_codex(&dir)?);
+    let mut session = codex
+        .open(OpenSession {
+            cwd: dir.path().into(),
+            resume: None,
+            provider: None,
+            model: Some("protocol-v2".into()),
+        })
+        .await?;
+    let (tx, mut rx) = mpsc::channel(4);
+    tx.send(Control::Cancel).await?;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(6),
+        session.prompt("stop-now".into(), &mut rx, &|_| Ok(())),
+    )
+    .await??;
+    assert_eq!(outcome, Outcome::Cancelled);
+    let err = tokio::time::timeout(
+        Duration::from_secs(6),
+        session.prompt("next".into(), &mut rx, &|_| Ok(())),
+    )
+    .await?
+    .unwrap_err();
+    assert!(err.to_string().contains("quota exhausted"), "{err:#}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_server_refuses_mismatched_resume_and_wider_sandbox() -> Result<()> {
+    let dir = TempDir::new()?;
+    let codex = agent_adapter::Codex(fixture_codex(&dir)?);
+    for (id, readonly) in [("wrong-resume", false), ("unsafe-sandbox", true)] {
+        let opts = OpenSession {
+            cwd: dir.path().into(),
+            resume: Some(id.into()),
+            provider: None,
+            model: None,
+        };
+        assert!(
+            codex.open_configured(opts, readonly).await.is_err(),
+            "unexpected session {id}"
+        );
+    }
     Ok(())
 }

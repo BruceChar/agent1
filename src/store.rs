@@ -184,6 +184,20 @@ impl Store {
                     text=coalesce(nullif(excluded.text,''),text), status=coalesce(nullif(excluded.status,''),status)",
                     params![sid,format!("{turn}:tool:{item}"),title,detail.chars().take(32000).collect::<String>(),status])?;
             }
+            Event::ActivityDelta { item, detail } => {
+                self.0.execute("INSERT INTO messages(session,item,kind,title,text,status)
+                    VALUES(?,?,'tool','',?,'inProgress')
+                    ON CONFLICT(session,item) DO UPDATE SET text=substr(text || excluded.text,1,32000)
+                    WHERE length(text)<32000",
+                    params![sid,format!("{turn}:tool:{item}"),detail.chars().take(32000).collect::<String>()])?;
+            }
+            Event::PermissionResolved { request } => {
+                self.0.execute(
+                    "UPDATE messages SET status='expired',can_allow=0
+                    WHERE session=? AND item=? AND kind='permission' AND status='pending'",
+                    params![sid, request],
+                )?;
+            }
             Event::Permission {
                 request,
                 title,

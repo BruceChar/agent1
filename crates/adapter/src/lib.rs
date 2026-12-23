@@ -1,5 +1,6 @@
 //! Protocol-neutral boundary between the workbench and local coding agents.
 mod acp;
+pub mod app_server;
 mod codex;
 mod rpc;
 
@@ -48,6 +49,10 @@ pub enum Event {
         detail: String,
         status: String,
     },
+    /// Append output to one tool or plan without replaying its entire history.
+    ActivityDelta { item: String, detail: String },
+    /// A server withdrew a pending request before the user answered.
+    PermissionResolved { request: String },
     Permission {
         request: String,
         title: String,

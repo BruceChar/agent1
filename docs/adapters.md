@@ -41,14 +41,34 @@ Codex 和 ACP 可保持长连接并使用远端会话 ID 恢复。[短连接适�
 
 ## 内置映射
 
+### Codex App Server v2
+
+遵循 [Codex App Server 手册](https://developers.openai.com/codex/app-server/)，以已安装的官方 CLI 为服务端。每条活动连接由工作台启动一个 `codex app-server --listen stdio://` 子进程。工作台不开放监听端口。Codex 采用省略 `jsonrpc` 版本字段的 JSONL，ACP v1 单独保留标准 JSON-RPC 2.0 信封。
+
+独立入口 `agent-one --app-server [项目路径]` 让本地客户端直接对接同一官方服务端。标准输入输出专用于协议，错误写入标准错误。此入口不启动 GPUI、Web、数据库或其他适配器，不读取工作台配置。调用端自行负责握手、沙箱和审批，应只向受信任的本地客户端提供此通道。桌面和 Web 则始终经过工作台适配器。
+
+| 模块 | 责任 |
+| --- | --- |
+| `rpc.rs` | 管道、分帧、请求 ID、限时取消、临时审批映射。只对匹配到的响应解释 RPC 错误 |
+| `app_server.rs` 与 `app_server/` | 连接与握手、模型和配置查询、线程、回合关联、服务端请求、终态。使用稳定接口，不开启实验特性 |
+| `codex.rs` 与 `codex/` | 实现工作台 Adapter 和 AgentSession，转换模型目录、文本、工具进度、审批和结果。ACP 独立实现，不转译成 Codex |
+
+使用 `turn/start` 响应中的 ID 绑定当前回合。响应前的通知限量排队，响应后只消费当前线程和回合的消息。迟到的旧回合通知及 RPC 响应不能覆盖新回合。停止时等待回合 ID，再发送一次 `turn/interrupt`。可重试错误等待服务端继续处理，最终结果以 `turn/completed` 为准。
+
+只读连接拒绝写入审批，恢复时校验远端线程 ID 和返回的沙箱。按服务端可选动作展示一次性授权，不扩大为会话或持久规则。服务端主动撤销审批时同步撤下工作台按钮。额外权限请求返回空授权，不自动回答需要人工输入的请求。工具输出按 item 追加并限制在 32,000 字符，结束快照覆盖增量。变更摘要不保存整份补丁。
+
+使用临时目录和独立的 `CODEX_HOME` 做真实 CLI 验证。使用 `fixtures/codex.rs` 在两个平台复现跨回合乱序、审批撤销、工具增量和中断，不向在线模型发请求。
+
+### 协议对照
+
 | 操作 | Codex app-server v2 | ACP v1 |
 | --- | --- | --- |
 | 初始化 | initialize、initialized | initialize 和能力协商 |
 | 新建与恢复 | thread/start、thread/resume | session/new、session/load |
 | 提交 | turn/start | session/prompt |
 | 消息 | item/agentMessage/delta、item/completed | session/update 的 agent_message_chunk |
-| 工具 | item/started、item/completed | tool_call、tool_call_update |
-| 审批 | 命令和文件变更的 requestApproval | session/request_permission |
+| 工具与计划 | item/started、item/completed、item/commandExecution/outputDelta、item/plan/delta、turn/plan/updated、turn/diff/updated | tool_call、tool_call_update |
+| 审批 | 命令和文件变更的 requestApproval、serverRequest/resolved | session/request_permission |
 | 中断 | turn/interrupt | session/cancel |
 | 结束 | turn/completed | prompt 结果中的 stopReason |
 
