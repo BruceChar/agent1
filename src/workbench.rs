@@ -12,7 +12,19 @@ use tokio::{
     time::timeout,
 };
 
-use crate::store::{Store, id};
+use crate::{
+    agent,
+    domain::{Engine, Profile, Thread, Workspace},
+    engines::Extra,
+    files,
+    store::{Store, id},
+};
+
+struct Input {
+    text: String,
+    images: Vec<std::path::PathBuf>,
+    read_only: bool,
+}
 
 pub struct Workbench {
     adapters: Vec<Arc<dyn Adapter>>,
@@ -78,6 +90,10 @@ impl Workbench {
         Ok(pid)
     }
 
+    pub fn projects(&self) -> Result<Vec<std::path::PathBuf>> {
+        self.inner.lock().unwrap().store.projects()
+    }
+
     pub fn project_path(&self, project: &str) -> Result<std::path::PathBuf> {
         self.inner.lock().unwrap().store.path(project)
     }
@@ -119,7 +135,55 @@ impl Workbench {
         Ok(())
     }
 
+    pub fn revision(&self) -> u64 {
+        *self.revision.borrow()
+    }
+    pub fn settings(&self) -> Result<Workspace> {
+        self.inner.lock().unwrap().store.settings()
+    }
+    pub fn save_settings(&self, w: &Workspace) -> Result<()> {
+        self.inner.lock().unwrap().store.save_settings(w)
+    }
+    pub fn threads(&self, sid: Option<&str>) -> Result<Vec<Thread>> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .store
+            .threads(sid, |id| inner.running.contains_key(id))
+    }
+    pub fn add_outputs(&self, sid: &str, item: &str, paths: &[String]) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap()
+            .store
+            .add_outputs(sid, item, paths)?;
+        self.notify();
+        Ok(())
+    }
+    pub fn create_native(&self, project: &str, p: &Profile) -> Result<String> {
+        if p.model.engine == Engine::Acp {
+            self.adapter("acp")?;
+            ensure!(p.model.writable, "请确认 ACP 的权限模式");
+        }
+        ensure!(
+            p.model.configured() && p.model.model.len() <= 128,
+            "请检查引擎及模型名称"
+        );
+        let mut inner = self.inner.lock().unwrap();
+        inner.store.settings()?.instructions(p.bot)?;
+        let sid = inner.store.create_native(project, p)?;
+        self.notify();
+        Ok(sid)
+    }
+
     pub fn submit(self: &Arc<Self>, sid: String, text: String) -> Result<()> {
+        self.submit_input(sid, text, vec![])
+    }
+    pub fn submit_input(
+        self: &Arc<Self>,
+        sid: String,
+        text: String,
+        refs: Vec<String>,
+    ) -> Result<()> {
         ensure!(
             !text.trim().is_empty() && text.len() <= 128 * 1024,
             "请输入有效任务（最多 128 KiB）"
@@ -128,8 +192,45 @@ impl Workbench {
         let mut inner = self.inner.lock().unwrap();
         ensure!(!inner.running.contains_key(&sid), "会话正在执行");
         let (adapter, opts) = inner.store.session(&sid)?;
-        let adapter = self.adapter(&adapter)?;
-        inner.store.begin(&sid, &text)?;
+        let profile = inner.store.profile(&sid)?;
+        let mut prefix = String::new();
+        let mut reusable = true;
+        let mut read_only = false;
+        let track = adapter != "http" && (profile.is_some() || !refs.is_empty());
+        let root = opts.cwd.clone();
+        let data = files::prepare(&root, &refs, adapter == "codex")?;
+        let adapter: Arc<dyn Adapter> = if let Some(p) = profile {
+            ensure!(p.model.adapter() == adapter, "会话配置与引擎不匹配");
+            read_only = !p.model.writable;
+            let instructions = inner.store.settings()?.instructions(p.bot)?;
+            if matches!(p.model.engine, Engine::Dsh | Engine::Http) {
+                reusable = false;
+                let mut history = vec![json!({"role":"system","content":instructions})];
+                history.extend(inner.store.history(&sid)?);
+                Arc::new(Extra {
+                    model: p.model,
+                    history,
+                })
+            } else {
+                prefix = format!("{instructions}\n\n用户请求\n");
+                if p.model.engine == Engine::Codex && !p.model.bin.is_empty() {
+                    Arc::new(agent_adapter::Codex(agent::executable(
+                        &p.model.bin,
+                        "codex",
+                    )?))
+                } else {
+                    self.adapter(&adapter)?
+                }
+            }
+        } else {
+            self.adapter(&adapter)?
+        };
+        let input = Input {
+            text: format!("{prefix}{text}{}", data.text),
+            images: data.images,
+            read_only,
+        };
+        let item = inner.store.begin(&sid, &text, &refs)?;
         inner.running.insert(sid.clone(), tx);
         let mut session = inner.idle.remove(&sid);
         self.notify();
@@ -137,15 +238,35 @@ impl Workbench {
 
         let host = self.clone();
         tokio::spawn(async move {
+            let before = if track {
+                let dir = root.clone();
+                tokio::task::spawn_blocking(move || files::snapshot(&dir))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
             let result = host
-                .run(&sid, text, adapter, opts, &mut session, &mut rx)
+                .run(&sid, input, adapter, opts, &mut session, &mut rx)
                 .await;
+            if let Some(before) = before
+                && let Ok(paths) = tokio::task::spawn_blocking(move || {
+                    files::changes(&before, files::snapshot(&root))
+                })
+                .await
+                && !paths.is_empty()
+            {
+                if let Err(e) = host.add_outputs(&sid, &item, &paths) {
+                    eprintln!("记录文件变更失败 {e}");
+                }
+            }
             let mut inner = host.inner.lock().unwrap();
             if let Err(e) = inner.store.finish(&sid, &result) {
                 eprintln!("保存回合失败 {e}");
             }
             inner.running.remove(&sid);
-            if result.is_ok()
+            if reusable
+                && result.is_ok()
                 && let Some(conn) = session
             {
                 inner.idle.insert(sid, conn);
@@ -158,7 +279,7 @@ impl Workbench {
     async fn run(
         &self,
         sid: &str,
-        text: String,
+        input: Input,
         adapter: Arc<dyn Adapter>,
         opts: OpenSession,
         session: &mut Option<Box<dyn AgentSession>>,
@@ -167,7 +288,7 @@ impl Workbench {
         if session.is_none() {
             let agent = tokio::select! {
                 _ = rx.recv() => return Ok(Outcome::Cancelled),
-                open = timeout(Duration::from_secs(45),adapter.open(opts)) => open.context("Agent 初始化超时")??,
+                open = timeout(Duration::from_secs(45),adapter.open_configured(opts,input.read_only)) => open.context("Agent 初始化超时")??,
             };
             self.inner
                 .lock()
@@ -180,7 +301,7 @@ impl Workbench {
         session
             .as_mut()
             .unwrap()
-            .prompt(text, rx, &|event| {
+            .prompt_with_images(input.text, input.images, rx, &|event| {
                 self.inner.lock().unwrap().store.event(sid, &turn, event)?;
                 self.notify();
                 Ok(())

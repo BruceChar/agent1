@@ -6,18 +6,21 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 #[derive(Serialize)]
 pub struct Changes {
-    branch: String,
-    files: Vec<Change>,
+    pub branch: String,
+    pub files: Vec<Change>,
 }
 
 #[derive(Serialize)]
-struct Change {
-    path: String,
-    status: String,
+pub struct Change {
+    pub path: String,
+    pub status: String,
 }
 
 async fn git(root: &Path, args: &[&str], no_index: bool) -> Result<String> {
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command
         .current_dir(root)
         .args([
             "--no-pager",
@@ -135,6 +138,17 @@ pub async fn worktree(root: &Path, target: &Path, branch: &str) -> Result<()> {
     );
     git(root, &["check-ref-format", "--branch", branch], false).await?;
     let target = target.to_str().context("无效的工作树路径")?;
+    // Git for Windows rewrites verbatim paths to //?/C:/..., which fails on mkdir.
+    // Keep the canonical spelling in SQLite and adapt only the Git argument.
+    #[cfg(windows)]
+    let unc;
+    #[cfg(windows)]
+    let target = if let Some(rest) = target.strip_prefix(r"\\?\UNC\") {
+        unc = format!(r"\\{rest}");
+        unc.as_str()
+    } else {
+        target.strip_prefix(r"\\?\").unwrap_or(target)
+    };
     git(
         root,
         &[
@@ -166,6 +180,8 @@ mod tests {
         let src = repo.join("src");
         fs::create_dir_all(&src)?;
         git(&repo, &["init", "-b", "main"], false).await?;
+        // Keep this fixture independent of the user's checkout line-ending settings.
+        git(&repo, &["config", "core.autocrlf", "false"], false).await?;
         let file = src.join("a [1].rs");
         fs::write(&file, "before\n")?;
         git(&repo, &["add", "."], false).await?;
@@ -196,7 +212,7 @@ mod tests {
         assert!(diff(&src, "../outside").await.is_err());
         assert!(diff(&src, "a [1].rs").await?.contains("+after"));
         assert!(diff(&src, "新文件").await?.contains("+untracked"));
-        let target = tmp.path().join("worktrees/isolated");
+        let target = tmp.path().canonicalize()?.join("worktrees/isolated");
         assert!(worktree(&repo, &target, "--force").await.is_err());
         worktree(&repo, &target, "test/branch").await?;
         assert_eq!(fs::read_to_string(target.join("src/a [1].rs"))?, "before\n");

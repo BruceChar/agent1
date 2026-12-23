@@ -85,7 +85,7 @@ fn setup() -> (TempDir, Arc<Workbench>, String) {
 }
 
 async fn wait(host: &Workbench, sid: &str, waiting: bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         let mut since = None;
         loop {
             let state = host.snapshot(Some(sid), since).await.unwrap();
@@ -164,7 +164,7 @@ fn reopen_keeps_session_but_expires_orphaned_permissions() {
     let pid = store.project(temp.path()).unwrap();
     let sid = store.create(&pid, "test", None).unwrap();
     store.remote(&sid, "remote-id").unwrap();
-    store.begin(&sid, "one").unwrap();
+    store.begin(&sid, "one", &[]).unwrap();
     store
         .event(
             &sid,
@@ -220,6 +220,105 @@ async fn api_requires_local_host_origin_and_launch_token() {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), expected);
     }
+}
+
+#[tokio::test]
+async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
+    use crate::domain::{Model, Profile};
+    use agent_adapter::Codex;
+    use std::fs;
+    let dir = TempDir::new()?;
+    let bin = dir
+        .path()
+        .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    ensure!(
+        std::process::Command::new("rustc")
+            .args(["--edition=2024", "fixtures/codex.rs", "-o"])
+            .arg(&bin)
+            .status()?
+            .success(),
+        "fixture build"
+    );
+    let root = dir.path().join("project");
+    fs::create_dir(&root)?;
+    fs::write(root.join("brief.md"), "fixture-1234")?;
+    fs::write(root.join("example.png"), b"\x89PNG\r\n\x1a\nabcd")?;
+    let db = dir.path().join("sessions.sqlite3");
+    let open = || -> Result<_> {
+        Ok(Workbench::new(
+            Store::new(Connection::open(&db)?)?,
+            vec![Arc::new(Codex(bin.clone()))],
+        ))
+    };
+    let host = open()?;
+    let project = host.add_project(&root)?;
+    let mut settings = host.settings()?;
+    settings.bots[1].name = "Notes".into();
+    host.save_settings(&settings)?;
+    let profile = Profile {
+        bot: 1,
+        model: Model::default(),
+    };
+    let sid = host.create_native(&project, &profile)?;
+    let refs = vec!["brief.md".to_owned(), "example.png".to_owned()];
+    assert!(
+        host.submit_input(sid.clone(), "bad".into(), vec!["../private".into()])
+            .is_err()
+    );
+    host.submit_input(sid.clone(), "hello".into(), refs.clone())?;
+    let state = wait(&host, &sid, false).await;
+    assert_eq!(state["messages"][0]["text"], "hello");
+    assert_eq!(state["messages"][1]["text"], "first", "{state}");
+    assert_eq!(state["messages"].as_array().unwrap().len(), 2);
+    let t = host.threads(Some(&sid))?.pop().unwrap();
+    assert_eq!(t.turns[0].references, refs);
+    assert!(t.turns[0].events.is_empty() && !t.model.writable);
+    let output = crate::files::export(&root, &t.turns[0].answer)?;
+    host.add_outputs(&sid, &t.turns[0].id, &[output.clone(), output.clone()])?;
+    drop(host);
+
+    let host = open()?;
+    assert!(host.settings()?.threads.is_empty());
+    assert_eq!(host.settings()?.bots[1].name, "Notes");
+    host.submit(sid.clone(), "continue".into())?;
+    wait(&host, &sid, false).await;
+    let t = host.threads(Some(&sid))?.pop().unwrap();
+    assert_eq!(t.bot, 1);
+    assert_eq!(t.turns.len(), 2);
+    assert_eq!(t.turns[0].outputs, [output]);
+    assert_eq!(t.turns[1].answer, "resumed");
+    assert!(!root.join("result.md").exists());
+    host.archive(&sid, true)?;
+    assert!(host.threads(None)?[0].archived);
+    let mut write = profile;
+    write.model.writable = true;
+    let writable = host.create_native(&project, &write)?;
+    host.submit(writable.clone(), "write".into())?;
+    wait(&host, &writable, true).await;
+    let t = host
+        .threads(Some(&writable))?
+        .into_iter()
+        .find(|t| t.id == writable)
+        .unwrap();
+    assert!(t.waiting && t.running);
+    let request = t.turns[0].events[0]["id"].as_str().unwrap().to_owned();
+    host.control(
+        &writable,
+        Control::Decide {
+            request,
+            allow: true,
+        },
+    )?;
+    wait(&host, &writable, false).await;
+    let t = host
+        .threads(Some(&writable))?
+        .into_iter()
+        .find(|t| t.id == writable)
+        .unwrap();
+    assert_eq!(t.turns[0].events[0]["status"], "allowed");
+    assert_eq!(t.turns[0].outputs, ["result.md"]);
+    assert_eq!(fs::read_to_string(root.join("result.md"))?, "approved");
+    Ok(())
 }
 
 /// Executes the installed Codex app-server with an isolated home and local

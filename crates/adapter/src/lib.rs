@@ -67,6 +67,15 @@ pub type Emit<'a> = &'a (dyn Fn(Event) -> Result<()> + Sync);
 pub trait Adapter: Send + Sync {
     fn descriptor(&self) -> Descriptor;
     async fn open(&self, options: OpenSession) -> Result<Box<dyn AgentSession>>;
+    /// A client can narrow the sandbox for unattended work. Unsupported adapters fail closed.
+    async fn open_configured(
+        &self,
+        options: OpenSession,
+        read_only: bool,
+    ) -> Result<Box<dyn AgentSession>> {
+        anyhow::ensure!(!read_only, "此 Agent 不支持只读执行");
+        self.open(options).await
+    }
 }
 
 /// A live protocol connection. The host serializes prompts for a given session.
@@ -74,6 +83,16 @@ pub trait Adapter: Send + Sync {
 #[async_trait]
 pub trait AgentSession: Send {
     fn remote_id(&self) -> &str;
+    async fn prompt_with_images(
+        &mut self,
+        text: String,
+        images: Vec<PathBuf>,
+        control: &mut mpsc::Receiver<Control>,
+        emit: Emit<'_>,
+    ) -> Result<Outcome> {
+        anyhow::ensure!(images.is_empty(), "此 Agent 不支持图片输入");
+        self.prompt(text, control, emit).await
+    }
     async fn prompt(
         &mut self,
         text: String,

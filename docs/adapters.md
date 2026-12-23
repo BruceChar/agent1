@@ -11,6 +11,12 @@
 5. 在 [启动入口](../src/main.rs) 注册实例。注册顺序决定新会话中的默认 Agent。启动参数仅从本地命令行读取，HTTP 请求不能指定可执行程序。
 6. 用 [stdio 契约测试](../crates/adapter/tests/protocol.rs) 的方式验证新建、恢复、片段、重复事件、权限、失败和中断。非 stdio 实现也可以直接实现这两个 trait，无需依赖 JSON-RPC。
 
+## 原生入口
+
+桌面和 Web 都通过同一个 Workbench 调度。旧适配器可继续实现 `open` 和 `prompt`。新增的 `open_configured` 在适配器没有声明只读能力时拒绝只读请求，`prompt_with_images` 默认拒绝非空图片列表。Codex 实现两项扩展，文本和 `localImage` 分别进入 `turn/start`。
+
+Codex 和 ACP 可保持长连接并使用远端会话 ID 恢复。[短连接适配器](../src/engines.rs) 每轮从 SQLite 读取最近 16 条用户和助手消息，不回放工具审批。引擎和 Bot 选择绑定到会话，Bot 指令与已启用技能按每次提交时的配置加载。
+
 ## 事件与一致性
 
 | 契约 | 语义 |

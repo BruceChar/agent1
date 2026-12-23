@@ -37,7 +37,10 @@ pub enum Incoming {
 
 impl Rpc {
     pub fn spawn(program: &Path, args: &[String], cwd: &Path, jsonrpc: bool) -> Result<Self> {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let mut child = command
             .args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
