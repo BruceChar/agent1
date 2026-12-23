@@ -55,6 +55,7 @@ impl Desk {
     }
     pub(super) fn send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.pending_choice = None;
+        self.catalog.discard();
         self.completion = Default::default();
         if self.current.is_some_and(|i| self.state.threads[i].archived) {
             return;
@@ -68,7 +69,13 @@ impl Desk {
         if text.is_empty() {
             return;
         }
-        if !self.model().configured() {
+        if let Some(issue) = self
+            .active_catalog()
+            .and_then(|c| c.issue)
+            .filter(|i| i.blocks_send())
+        {
+            self.notice = issue.hint().into();
+        } else if !self.model().configured() {
             self.edit(Page::Model, None, w, cx);
         } else if let Err(e) = agent_one::directives::Directives::parse(&self.state, &text) {
             self.notice = e.to_string();
@@ -374,6 +381,31 @@ impl Desk {
                 .h(px(30.)),
             );
         surface
+            .when_some(self.active_catalog().and_then(|c| c.issue), |d, issue| {
+                d.child(
+                    row()
+                        .gap_1()
+                        .mb_1()
+                        .w_full()
+                        .child(label(issue.hint()).min_w_0().flex_1().whitespace_normal())
+                        .child(btn(
+                            "connection-retry",
+                            "重试",
+                            None,
+                            false,
+                            cx,
+                            |s, _, cx| s.load_catalog(true, cx),
+                        ))
+                        .child(btn(
+                            "connection-settings",
+                            "引擎设置",
+                            None,
+                            false,
+                            cx,
+                            |s, w, cx| s.edit(Page::Model, None, w, cx),
+                        )),
+                )
+            })
             .child(composer)
             .child(footer)
             .when(self.current.is_none(), |d| d.child(div().h(px(34.))))

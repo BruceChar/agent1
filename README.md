@@ -2,7 +2,13 @@
 
 面向 Windows 和 macOS 的本地 Agent 工作台。桌面端用 Rust 和 GPUI 实现，直接调用原有的 Workbench、SQLite 和 Agent 适配器。默认引擎为 Codex。浏览器入口可通过 `--web` 单独启动。
 
-## 启动
+## 直接使用
+
+在 [Desktop 工作流](https://github.com/BruceChar/agent1/actions/workflows/desktop.yml) 中选择已通过的 main 构建，在 Artifacts 下下载对应系统的压缩包。Windows 解压后运行 `agent-one.exe`。macOS 解开外层和内层压缩包后打开 `Agent One.app`。Mac 应用包含 Intel 和 Apple Silicon 两种架构，仅本地签名，尚未通过 Apple 公证。
+
+首次打开时选择项目目录。默认引擎使用本机的 Codex CLI 和登录配置。若提示无法启动，在「引擎设置」中用文件选择器指定 Codex 程序。若提示需要登录，在本机完成 Codex 登录后点击「重试」。只读模式仍会把任务与引用发送到选定的引擎，请先核对提供商。
+
+## 从源码启动
 
 安装 Rust stable、Git 和支持 `app-server` 的 Codex CLI。首次使用前请通过本机 Codex 完成登录。Windows 构建建议使用 MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。macOS 构建需要 Xcode 和 Metal 编译器。
 
@@ -14,7 +20,7 @@ cargo run --locked -- .
 - 在 Windows 和 macOS 上，以上命令会在当前目录打开原生工作台。可把 `.` 换成项目路径。Windows 用户可通过 `--codex` 指定 `codex.exe` 的绝对路径。
 - 用 `cargo run --locked -- --web .` 启动原有的浏览器客户端，在终端打开打印的本机链接。其他平台默认使用此入口。两种客户端共用数据库，同一数据目录同时只能运行一个实例。
 - Windows 可执行 `cargo build --release --locked` 构建 `target/release/agent-one.exe`。macOS 可执行 `bash scripts/package-macos.sh` 生成 `target/release/Agent One.app` 和 `target/Agent-One-macOS.zip`。macOS 本地签名包未做 Apple 公证。
-- [Desktop 工作流](.github/workflows/desktop.yml) 在 Windows、macOS 上分别运行工作区测试和 GPUI 测试窗口绘制。Windows 启动真实窗口。macOS 在 Intel 主机测试并将 x86_64 与 arm64 合并为通用应用，验证程序包和两种架构，仅在有 Metal 设备时启动真实窗口。可在 GitHub Actions 下载对应平台的调试预览包。
+- [Desktop 工作流](.github/workflows/desktop.yml) 在 Windows、macOS 上分别运行工作区测试和 GPUI 测试窗口绘制，随后构建并检查 release 包。Windows 启动真实窗口。macOS 在 Intel 主机通过 `bash scripts/package-macos.sh --universal` 合并两种架构，验证程序包，在有 Metal 设备时启动真实窗口。
 
 ## 桌面工作流
 
@@ -43,6 +49,8 @@ cargo run --locked -- .
 例如输入 `@研究助手 /plan $source-review 比较两条技术路线，列出缺失证据`。候选菜单支持点击或用 ↑ ↓ 移动，再用 Tab 或 Enter 补全。按 Esc 收起。含空格的名称由补全自动加引号。每条消息可选一个 Bot 和一种模式。指令只用于本轮，手动调用 MCP 仍需确认。定时任务与浏览器客户端不会展开这些指令。
 
 ### 在输入框切换模型
+
+自定义提供商的名称和当前模型、推理等级一起显示。预览另一个提供商时，输入框仍显示已生效的选择。若读取失败，可选择其他提供商、点击「刷新」或输入已知的自定义模型 ID。只有在确认程序无法启动或默认 OpenAI 提供商明确需要登录时，才会暂停本次发送并保留草稿和引用。
 
 点发送按钮旁的模型名，在同一面板依次选择「模型提供商」「模型」「推理等级」，点「应用」保存。点外部关闭会放弃预览。Codex 的可用选项来自本机 CLI，切换提供商后重新加载模型，切换模型时保留仍受支持的档位，否则采用新模型的默认值。旧版 CLI 未返回提供商列表时沿用本机配置。面板支持刷新、输入自定义模型 ID、恢复 Codex 默认值。自定义模型没有提供档位时只可切换模型。兼容 API 可选择同一地址使用过的模型或输入模型 ID。
 

@@ -1,5 +1,6 @@
 use agent_one::{agent, domain::*, files, mcp, wire, workbench::Workbench};
 mod bridge;
+mod catalog;
 mod commands;
 mod conversation;
 mod dialogs;
@@ -104,7 +105,7 @@ struct Desk {
     pending_choice: Option<Inference>,
     section: inference::Field,
     completion: commands::Completion,
-    catalog: inference::Catalog,
+    catalog: catalog::Catalog,
     manual_model: Entity<InputState>,
     preload_models: bool,
     notice: String,
@@ -271,6 +272,7 @@ impl Desk {
     }
     fn go(&mut self, p: Page) {
         self.pending_choice = None;
+        self.catalog.discard();
         self.completion = Default::default();
         self.nav.searching = false;
         self.view = p;

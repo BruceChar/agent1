@@ -64,7 +64,7 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
             assert_eq!(d.rail(px(780.), true), None);
             assert_eq!(d.rail(px(780.), false), Some(px(274.)));
             assert!(d.state.threads[0].updated > 0);
-            d.catalog.data.options = vec![
+            d.catalog.active.data.options = vec![
                 ModelOption {
                     id: "full".into(),
                     efforts: vec!["low".into(), "high".into()],
@@ -139,7 +139,7 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
             assert_eq!(defaults.effort.as_deref(), Some("low"));
             d.save_choice(defaults.clone()).unwrap();
             assert_eq!(d.selection(), defaults);
-            d.catalog.data.configured_effort = Some("high".into());
+            d.catalog.active.data.configured_effort = Some("high".into());
             assert_eq!(d.codex_defaults(), Some(high.clone()));
             assert_eq!(host.settings().unwrap().chat_choice, Some(high));
             assert_eq!(d.explorer.refs, ["reference.md"]);
@@ -238,6 +238,21 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
             assert_eq!(d.picked, [outside.canonicalize().unwrap()]);
             let restored = d.composer.read(cx);
             assert_eq!(restored.cursor(), restored.value().len());
+            let before = host.threads(None).unwrap().len();
+            for issue in [
+                super::catalog::Issue::Program,
+                super::catalog::Issue::SignIn,
+            ] {
+                d.catalog.active.issue = Some(issue);
+                d.send(w, cx);
+                assert_eq!(d.notice, issue.hint());
+                assert_eq!(d.composer.read(cx).value().as_ref(), "$meet");
+                assert_eq!(d.explorer.refs, ["reference.md"]);
+                assert_eq!(d.picked, [outside.canonicalize().unwrap()]);
+                assert!(d.current.is_none());
+                assert_eq!(host.threads(None).unwrap().len(), before);
+            }
+            d.catalog.active.issue = None;
             d.composer
                 .update(cx, |v, cx| v.set_value("@研究助手 ", w, cx));
             d.edit(Page::Tool, None, w, cx);
@@ -288,12 +303,12 @@ fn use_composer_and_model_panel_by_mouse() -> Result<()> {
     ui.update(|w, app| {
         desk.update(app, |d, cx| {
             d.sync_view(None).unwrap();
-            d.catalog.data.providers = vec![
+            d.catalog.active.data.providers = vec![
                 ("local".into(), "本机".into()),
                 ("lab".into(), "Lab".into()),
             ];
-            d.catalog.data.default_provider = Some("local".into());
-            d.catalog.data.options = vec![ModelOption {
+            d.catalog.active.data.default_provider = Some("local".into());
+            d.catalog.active.data.options = vec![ModelOption {
                 id: "primary".into(),
                 name: "Primary".into(),
                 default_effort: Some("low".into()),

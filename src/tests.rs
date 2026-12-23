@@ -288,6 +288,8 @@ async fn native_codex_readonly_resume_and_write_approval() -> Result<()> {
     let host = open()?;
     let project = host.add_project(&root)?;
     let catalog = host.codex_models(&root, "", Some("lab")).await?;
+    assert!(!catalog.login_required);
+    assert!(host.codex_models(&root, "", None).await?.login_required);
     assert_eq!(catalog.default_provider.as_deref(), Some("lab"));
     assert_eq!(
         catalog.providers,

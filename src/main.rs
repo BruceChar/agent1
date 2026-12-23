@@ -78,6 +78,15 @@ fn executable(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn codex_executable(path: PathBuf, native: bool) -> Result<PathBuf> {
+    // Keep the exact failed override so Settings can repair it. Never fall
+    // back to a different provider executable for this launch.
+    if native && path.components().count() > 1 && !path.is_file() {
+        return Ok(std::path::absolute(path)?);
+    }
+    executable(path)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let data = cli
@@ -113,7 +122,10 @@ fn main() -> Result<()> {
             }
         }
     };
-    let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(Codex(executable(cli.codex)?))];
+    let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(Codex(codex_executable(
+        cli.codex,
+        !cli.web && cfg!(any(windows, target_os = "macos")),
+    )?))];
     if let Some(program) = cli.acp {
         adapters.push(Arc::new(Acp {
             program: executable(program)?,
@@ -147,4 +159,18 @@ fn main() -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn missing_desktop_cli_allows_repair_in_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("uninstalled").join("codex");
+        assert_eq!(
+            super::codex_executable(missing.clone(), true).unwrap(),
+            missing
+        );
+        assert!(super::codex_executable(missing, false).is_err());
+    }
 }

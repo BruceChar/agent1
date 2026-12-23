@@ -1,7 +1,7 @@
 name: Desktop
 on:
   push:
-    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout]
+    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout, codex/desktop-readiness]
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,33 +40,37 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug/build
-            target/aarch64-apple-darwin/debug/build
-          key: gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+            target/release/build
+            target/aarch64-apple-darwin/release/build
+          key: gpui-${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('Cargo.lock') }}
           restore-keys: gpui-${{ runner.os }}-${{ runner.arch }}-
       - name: Run workspace tests
         run: cargo +stable test --workspace --locked
       - name: Build desktop application
-        run: cargo +stable build --locked
+        run: cargo +stable build --release --locked --bin agent-one
       - name: Windows native window smoke test
         timeout-minutes: 3
         if: runner.os == 'Windows'
         shell: bash
-        run: cargo +stable run --locked -- --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
-      - name: Package Windows preview
+        run: |
+          python scripts/check-bundle.py target/release/agent-one.exe
+          target/release/agent-one.exe --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
+          target/release/agent-one.exe --smoke-test --codex "$RUNNER_TEMP/missing/codex.exe" --data-dir "$RUNNER_TEMP/agent-one-missing" .
+      - name: Package Windows executable
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: Agent-One-Windows
-          path: target/debug/agent-one.exe
+          path: target/release/agent-one.exe
           if-no-files-found: error
-      - name: Package macOS preview
+      - name: Package universal macOS application
         if: runner.os == 'macOS'
-        run: bash scripts/package-macos.sh --preview --universal
+        run: bash scripts/package-macos.sh --universal
       - name: Verify packaged Mac app and native window on Metal hosts
         timeout-minutes: 4
         if: runner.os == 'macOS'
         run: |
-          app="target/debug/Agent One.app/Contents/MacOS/agent-one"
+          app="target/release/Agent One.app/Contents/MacOS/agent-one"
           lipo "$app" -info
           lipo "$app" -verify_arch x86_64 arm64
           python3 scripts/check-bundle.py "$app"
@@ -76,6 +80,7 @@ jobs:
             echo "::notice::No Metal GPU available. GPUI test-window drawing and bundle startup tested. Hardware presentation unverified."
           else
             "$app" --smoke-test --data-dir "$RUNNER_TEMP/agent-one-test" .
+            "$app" --smoke-test --codex "$RUNNER_TEMP/missing/codex" --data-dir "$RUNNER_TEMP/agent-one-missing" .
           fi
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
