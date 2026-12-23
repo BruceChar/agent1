@@ -1,4 +1,6 @@
 use super::{Desk, Page, Profile, Result, Root, Theme, ThemeMode, Workbench, Workspace};
+use agent_adapter::ModelOption;
+use agent_one::domain::Inference;
 use agent_one::store::Store;
 use gpui::{AppContext, TestAppContext};
 use rusqlite::Connection;
@@ -57,16 +59,67 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
     window.update(&mut app, |_, w, cx| {
         desk.update(cx, |d, cx| {
             d.sync_view(None).unwrap();
+            d.catalog.data.options = vec![
+                ModelOption {
+                    id: "full".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    default_effort: Some("low".into()),
+                    is_default: true,
+                    ..Default::default()
+                },
+                ModelOption {
+                    id: "lite".into(),
+                    efforts: vec!["low".into()],
+                    default_effort: Some("low".into()),
+                    ..Default::default()
+                },
+            ];
+            let high = Inference {
+                model: "full".into(),
+                effort: Some("high".into()),
+            };
+            d.save_choice(high.clone()).unwrap();
+            assert_eq!(host.settings().unwrap().chat_choice, Some(high.clone()));
+            assert_eq!(
+                host.settings().unwrap().model.inference(),
+                Inference::default()
+            );
             d.open(Some(0), w, cx);
-            assert_eq!(d.selected_id(), Some(sid));
+            assert_eq!(d.selected_id().as_ref(), Some(&sid));
+            assert_eq!(d.selection(), Inference::default());
             d.composer.update(cx, |s, cx| s.set_value("草稿", w, cx));
             d.explorer.refs.push("reference.md".to_owned());
+            d.save_choice(high.clone()).unwrap();
+            let lite = d.choose_model("lite".into());
+            assert_eq!(lite.effort.as_deref(), Some("low"));
+            assert!(
+                d.save_choice(Inference {
+                    model: "lite".into(),
+                    ..high.clone()
+                })
+                .is_err()
+            );
+            assert_eq!(d.selection(), high);
+            d.save_choice(lite.clone()).unwrap();
+            assert_eq!(d.selected_id(), Some(sid));
+            assert_eq!(d.explorer.refs, ["reference.md"]);
+            assert_eq!(d.composer.read(cx).value().as_ref(), "草稿");
             d.switch_root(second.clone(), w, cx);
+            assert_eq!(d.selection(), high);
             assert_eq!(d.state.root, second.canonicalize().unwrap());
             assert!(d.current.is_none() && d.explorer.refs.is_empty());
             assert!(d.composer.read(cx).value().is_empty());
             d.open(Some(0), w, cx);
             assert_eq!(d.state.root, initial);
+            assert_eq!(d.selection(), lite);
+            let defaults = d.codex_defaults().unwrap();
+            assert_eq!(defaults.model, "full");
+            assert_eq!(defaults.effort.as_deref(), Some("low"));
+            d.save_choice(defaults.clone()).unwrap();
+            assert_eq!(d.selection(), defaults);
+            d.catalog.data.configured_effort = Some("high".into());
+            assert_eq!(d.codex_defaults(), Some(high.clone()));
+            assert_eq!(host.settings().unwrap().chat_choice, Some(high));
             assert_eq!(d.explorer.refs, ["reference.md"]);
             assert_eq!(d.composer.read(cx).value().as_ref(), "草稿");
             cx.notify();

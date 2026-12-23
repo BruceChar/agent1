@@ -11,7 +11,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 pub use acp::Acp;
-pub use codex::Codex;
+pub use codex::{Codex, ModelCatalog, ModelOption};
 
 #[derive(Clone, Serialize)]
 pub struct Descriptor {
@@ -67,6 +67,9 @@ pub type Emit<'a> = &'a (dyn Fn(Event) -> Result<()> + Sync);
 pub trait Adapter: Send + Sync {
     fn descriptor(&self) -> Descriptor;
     async fn open(&self, options: OpenSession) -> Result<Box<dyn AgentSession>>;
+    async fn models(&self, _cwd: &std::path::Path) -> Result<ModelCatalog> {
+        anyhow::bail!("该引擎自行管理模型")
+    }
     /// A client can narrow the sandbox for unattended work. Unsupported adapters fail closed.
     async fn open_configured(
         &self,
@@ -83,6 +86,11 @@ pub trait Adapter: Send + Sync {
 #[async_trait]
 pub trait AgentSession: Send {
     fn remote_id(&self) -> &str;
+    /// Called before each prompt, including on a reused conversation.
+    fn set_inference(&mut self, _model: Option<String>, effort: Option<String>) -> Result<()> {
+        anyhow::ensure!(effort.is_none(), "当前引擎不支持设置推理深度");
+        Ok(())
+    }
     async fn prompt_with_images(
         &mut self,
         text: String,

@@ -13,7 +13,25 @@ fn main() {
     next("initialize");
     println!("{}", r#"{"id":1,"result":{}}"#);
     next("initialized");
-    let options = next("thread/");
+    let options = next("method");
+    if options.contains("model/list") {
+        assert!(options.contains(r#""includeHidden":false"#));
+        println!(
+            "{}",
+            r#"{"id":2,"result":{"data":[{"id":"primary","displayName":"Primary","isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},{"id":"secret","hidden":true}],"nextCursor":"page-2"}}"#
+        );
+        assert!(next("model/list").contains(r#""cursor":"page-2""#));
+        println!(
+            "{}",
+            r#"{"id":3,"result":{"data":[{"id":"primary"},{"id":"alias","model":"compact","supportedReasoningEfforts":["low","low"]}]}}"#
+        );
+        next("config/read");
+        println!(
+            "{}",
+            r#"{"id":4,"result":{"config":{"model":"compact","model_reasoning_effort":"low"}}}"#
+        );
+        return;
+    }
     let fresh = options.contains("thread/start");
     let writable = options.contains("workspace-write");
     assert!(if writable {
@@ -24,6 +42,7 @@ fn main() {
     if !fresh {
         assert!(options.contains("thread/resume") && options.contains("remote-thread"));
         assert!(options.contains("excludeTurns"));
+        assert!(options.contains(r#""model":"compact""#));
     }
     println!(
         "{}",
@@ -31,6 +50,11 @@ fn main() {
     );
     let prompt = next("turn/start");
     assert!(prompt.contains("meeting-notes"));
+    if fresh {
+        assert!(!prompt.contains(r#""model":"#) && !prompt.contains(r#""effort":"#));
+    } else {
+        assert!(prompt.contains(r#""model":"compact""#) && prompt.contains(r#""effort":"low""#));
+    }
     if fresh && !writable {
         assert!(
             prompt.contains("fixture-1234")
@@ -68,4 +92,18 @@ fn main() {
         "{}",
         r#"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}"#
     );
+    if fresh && !writable {
+        let turn = next("turn/start");
+        assert!(turn.contains(r#""threadId":"remote-thread""#));
+        assert!(turn.contains(r#""model":"primary""#) && turn.contains(r#""effort":"high""#));
+        println!("{}", r#"{"id":4,"result":{"turn":{"id":"t2"}}}"#);
+        println!(
+            "{}",
+            r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"b","text":"second"}}}"#
+        );
+        println!(
+            "{}",
+            r#"{"method":"turn/completed","params":{"turn":{"id":"t2","status":"completed"}}}"#
+        );
+    }
 }
