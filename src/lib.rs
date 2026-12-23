@@ -8,6 +8,7 @@ mod engines;
 pub mod files;
 pub mod git;
 pub mod mcp;
+pub mod scheduler;
 pub mod store;
 #[cfg(test)]
 mod tests;

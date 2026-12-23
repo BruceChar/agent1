@@ -72,7 +72,7 @@ document.querySelector("main").addEventListener("pointerdown", e => {
   if (narrow.matches && !e.target.closest("#left")) document.body.classList.add("no-left");
 });
 
-let state = {projects: [], sessions: [], adapters: [], messages: []};
+let state = {projects: [], sessions: [], adapters: [], messages: [], queue: []};
 let project = "", session = "", agent = "", model = "", sending = false;
 let syncController, gitCounter = 0, lastGit = "", lastHistory = "";
 const drafts = new Map(), collapsed = new Set();
@@ -95,6 +95,7 @@ function select(pid, sid = "") {
   collapsed.delete(pid);
   $("prompt").value = drafts.get(draftId()) || "";
   state.messages = [];
+  state.queue = [];
   lastHistory = "";
   if (narrow.matches) document.body.classList.add("no-left");
   render();
@@ -155,7 +156,7 @@ function sidebar() {
       const row = button("", "session" + (s.id === session ? " active" : ""), () => select(p.id, s.id));
       row.title = s.title;
       row.append(s.running ? el("i", "dot " + (s.waiting ? "waiting" : "busy")) : icon("chat"),
-        el("span", "", s.title), el("small", "", s.waiting ? "待审批" : elapsed(s.updated)));
+        el("span", "", s.title), el("small", "", s.waiting ? "待审批" : s.queued ? (s.running ? "排队 " : "暂停 ") + s.queued : elapsed(s.updated)));
       nav.append(row);
     }
   }
@@ -181,9 +182,30 @@ function composer() {
   $("model").disabled = !!session || sending;
   $("model").querySelector("span").textContent = (s ? s.model : model) || "默认模型";
   $("access").replaceChildren(icon("shield"), document.createTextNode(desc?.access || "此 Agent 未配置"));
-  $("submit").replaceChildren(icon(s?.running ? "stop" : "send"));
-  $("submit").title = s?.running ? "停止本轮" : "发送 (Enter)";
-  $("submit").disabled = disabled || (!s?.running && !$("prompt").value.trim());
+  $("stop").hidden = !s?.running;
+  $("stop").onclick = () => control({action:"cancel", request_id:s.active_request}, s.id).catch(report);
+  $("submit").hidden = !!s?.running && !$("prompt").value.trim();
+  $("submit").title = s?.running ? "加入队列 (Enter)" : "发送 (Enter)";
+  $("submit").disabled = disabled || !$("prompt").value.trim() || !!state.queue[0]?.paused;
+}
+
+function renderQueue(s) {
+  const list = $("queue");
+  list.hidden = !state.queue.length;
+  list.replaceChildren(...state.queue.map(({text, paused, reason, request_id}, index) => {
+    const row = el("div");
+    const caption = el("span", "", (paused ? "已暂停 " : "排队 ") + (index + 1) + " · " + text);
+    caption.title = text;
+    row.append(caption);
+    const change = action => control({action, request_id}, s.id);
+    if (paused && !index) {
+      const resume = button("继续队列", "plain", () => change("resume"));
+      resume.title = reason || "继续";
+      row.append(resume);
+    }
+    row.append(button("移除", "plain", () => change("remove")));
+    return row;
+  }));
 }
 
 function richText(node, text) {
@@ -227,7 +249,7 @@ function renderHistory(s) {
       const status = {allowed: "已允许", denied: "已拒绝", expired: "已失效", pending: "需要审批"};
       row.append(el("strong", "", status[m.status] + " · " + m.title), el("pre", "", m.text || "未提供更多信息"));
       if (m.status === "pending") {
-        const decide = allow => control({action:"decide", request:m.id, allow}, s.id);
+        const decide = allow => control({action:"decide", request:m.id, request_id:s.active_request, allow}, s.id);
         if (m.can_allow) row.append(button("仅允许本次", "primary", () => decide(true)));
         row.append(button("拒绝", "secondary", () => decide(false)));
       }
@@ -260,10 +282,11 @@ function render() {
   $("path").textContent = p?.path || "";
   $("path").title = p?.path || "";
   $("archive-button").hidden = !session;
-  $("archive-button").disabled = !!s?.running;
+  $("archive-button").disabled = !!s?.running || !!s?.queued;
   $("workspace").classList.toggle("empty", !state.messages.length && !s?.running);
   sidebar();
   composer();
+  renderQueue(s);
   renderHistory(s);
   const gitKey = project + state.sessions.filter(t => t.project === project && t.running).map(t => t.id).join();
   if (project && gitKey !== lastGit) {
@@ -347,18 +370,26 @@ async function refreshGit() {
   }
 }
 
+const attempts = new Map();
 async function submit() {
   if ($("submit").disabled || sending) return;
-  if (current()?.running) return control({action:"cancel"});
   const text = $("prompt").value.trim();
   if (!text) return;
   const pid = project, source = draftId();
-  let sid = session;
+  const launch = session ? null : {project:pid, adapter:agent, model:state.adapters.find(a => a.id === agent)?.model_selection ? model : null};
+  const signature = JSON.stringify([launch,text]);
+  let attempt = attempts.get(source);
+  if (attempt?.signature !== signature) {
+    attempt = {signature, sid:session, session_id:session || crypto.randomUUID(), request_id:crypto.randomUUID()};
+    attempts.set(source, attempt);
+  }
   sending = true;
   composer();
   try {
-    if (!sid) sid = (await api("sessions", {project:pid,adapter:agent,model:state.adapters.find(a => a.id === agent)?.model_selection ? model : null})).id;
-    await api("sessions/" + sid + "/prompt", {text});
+    if (!attempt.sid) attempt.sid = (await api("sessions", {...launch,session_id:attempt.session_id})).id;
+    const {sid, request_id} = attempt;
+    await api("sessions/" + sid + "/prompt", {text,request_id});
+    attempts.delete(source);
     if (source === draftId()) {
       if ($("prompt").value.trim() === text) $("prompt").value = "";
       session = sid;
@@ -374,7 +405,7 @@ async function submit() {
 
 $("prompt").oninput = composer;
 $("prompt").onkeydown = e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !current()?.running) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     submit().catch(report);
   }

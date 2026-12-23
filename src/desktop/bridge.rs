@@ -40,11 +40,6 @@ impl Desk {
         self.current.map(|i| self.state.threads[i].id.clone())
     }
     pub(super) fn start(&mut self, text: String, bot: usize, job: Option<usize>) -> Result<()> {
-        let refs = if job.is_none() {
-            self.explorer.refs.clone()
-        } else {
-            vec![]
-        };
         let sid = if let Some(id) = self.selected_id().filter(|_| job.is_none()) {
             id
         } else {
@@ -60,15 +55,16 @@ impl Desk {
             let project = self.host.add_project(root)?;
             self.host.create_native(&project, &Profile { model, bot })?
         };
-        if job.is_some() {
-            self.host.submit_input(sid.clone(), text, refs)?;
-        } else {
-            self.host
-                .submit_composed(sid.clone(), text, refs, self.picked.clone())?;
-        }
         if let Some(i) = job {
-            self.jobs.push((sid, i));
+            let receipt = self.host.send(sid, text, None)?;
+            self.jobs.push((receipt, i));
         } else {
+            self.host.submit_composed(
+                sid.clone(),
+                text,
+                self.explorer.refs.clone(),
+                self.picked.clone(),
+            )?;
             if self.current.is_none() {
                 self.remember();
             }
@@ -83,10 +79,6 @@ impl Desk {
     pub(super) fn stop(&mut self, reason: &str) {
         if self.busy.take().is_some() {
             self.notice = reason.into();
-        } else if let Some(id) = self.selected_id()
-            && let Err(e) = self.host.control(&id, Control::Cancel)
-        {
-            self.notice = e.to_string();
         }
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -103,19 +95,15 @@ impl Desk {
             self.history.scroll_to_bottom();
         }
         let mut remaining = Vec::new();
-        for (id, i) in std::mem::take(&mut self.jobs) {
-            if self.state.threads.iter().any(|t| t.id == id && t.running) {
-                remaining.push((id, i));
-                continue;
-            }
-            let result = self
-                .host
-                .threads(Some(&id))
-                .ok()
-                .and_then(|ts| ts.into_iter().find(|t| t.id == id))
-                .and_then(|mut t| t.turns.pop())
-                .map(|t| t.status)
-                .unwrap_or_else(|| "请查看会话".into());
+        for (receipt, i) in std::mem::take(&mut self.jobs) {
+            let result = match self.host.task(&receipt.session, &receipt.request_id) {
+                Ok(task) if !task.terminal() => {
+                    remaining.push((receipt, i));
+                    continue;
+                }
+                Ok(task) => task.error.unwrap_or_else(|| "完成".into()),
+                Err(err) => format!("查询结果失败 · {err}"),
+            };
             self.state.jobs[i].mark(Local::now().naive_local(), &result);
             self.save();
         }
@@ -151,6 +139,7 @@ impl Desk {
                     }
                     let request = e["id"].as_str().unwrap_or_default().to_owned();
                     let sid = self.state.threads[i].id.clone();
+                    let key = t.id.clone();
                     bar = bar.child(btn(
                         format!("approval-{idx}-{n}-{allow}"),
                         name,
@@ -158,8 +147,9 @@ impl Desk {
                         !allow,
                         cx,
                         move |s, _, _| {
-                            if let Err(e) = s.host.control(
+                            if let Err(e) = s.host.control_request(
                                 &sid,
+                                Some(&key),
                                 Control::Decide {
                                     request: request.clone(),
                                     allow,

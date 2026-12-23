@@ -1,3 +1,5 @@
+mod requests;
+pub(crate) use requests::Admission;
 use std::path::{Path, PathBuf};
 
 use crate::domain::{Engine, Inference, Model, Profile, Thread, Turn, Workspace};
@@ -45,10 +47,11 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS pending_requests ON messages(session)
                 WHERE kind='permission' AND status='pending';
-            UPDATE messages SET status='expired' WHERE kind='permission' AND status='pending';
         ",
         )?;
-        Ok(Self(db))
+        let store = Self(db);
+        store.init_requests()?;
+        Ok(store)
     }
 
     pub fn projects(&self) -> Result<Vec<PathBuf>> {
@@ -92,11 +95,32 @@ impl Store {
     }
 
     pub fn create(&self, project: &str, adapter: &str, model: Option<&str>) -> Result<String> {
-        let sid = id();
-        self.0.execute(
-            "INSERT INTO sessions(id,project,adapter,model,title) VALUES(?,?,?,?,'新会话')",
+        self.launch(project, adapter, model, id())
+    }
+
+    pub(crate) fn launch(
+        &self,
+        project: &str,
+        adapter: &str,
+        model: Option<&str>,
+        sid: String,
+    ) -> Result<String> {
+        crate::scheduler::validate_id(&sid)?;
+        let created=self.0.execute(
+            "INSERT INTO sessions(id,project,adapter,model,title) VALUES(?,?,?,?,'新会话') ON CONFLICT(id) DO NOTHING",
             params![sid, project, adapter, model],
         )?;
+        if created == 0 {
+            let matches: bool = self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND project=? AND adapter=?
+                 AND model IS ? AND archived=0 AND NOT EXISTS(
+                     SELECT 1 FROM session_profiles WHERE session=sessions.id
+                 ))",
+                params![sid, project, adapter, model],
+                |r| r.get(0),
+            )?;
+            ensure!(matches, "会话 ID 已绑定到其他配置或已归档");
+        }
         Ok(sid)
     }
 
@@ -135,7 +159,20 @@ impl Store {
 
     pub fn begin(&mut self, sid: &str, prompt: &str, refs: &[String]) -> Result<String> {
         let item = id();
+        self.begin_request(sid, &item, prompt, refs, Admission::Direct)?;
+        Ok(item)
+    }
+
+    pub(crate) fn begin_request(
+        &mut self,
+        sid: &str,
+        item: &str,
+        prompt: &str,
+        refs: &[String],
+        source: Admission,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
+        Self::admit_running(&tx, sid, item, source)?;
         let title: String = prompt
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -159,7 +196,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(item)
+        Ok(())
     }
 
     pub fn event(&self, sid: &str, turn: &str, event: Event) -> Result<()> {
@@ -218,17 +255,7 @@ impl Store {
     }
 
     pub fn finish(&self, sid: &str, result: &Result<Outcome>) -> Result<()> {
-        self.0.execute("UPDATE messages SET status='expired' WHERE session=? AND kind='permission' AND status='pending'", [sid])?;
-        let (kind, text) = match result {
-            Ok(Outcome::Completed) => return Ok(()),
-            Ok(Outcome::Cancelled) => ("info", "本轮已停止".to_owned()),
-            Err(err) => ("error", format!("{err:#}")),
-        };
-        self.0.execute(
-            "INSERT INTO messages(session,item,kind,text) VALUES(?,?,?,?)",
-            params![sid, id(), kind, text],
-        )?;
-        Ok(())
+        self.finish_request(sid, result)
     }
 
     pub fn snapshot(&self, sid: Option<&str>, running: impl Fn(&str) -> bool) -> Result<Value> {
@@ -248,7 +275,9 @@ impl Store {
         let mut sessions = self.0.prepare(
             "SELECT id, project, adapter, model, title, updated, archived,
                 EXISTS(SELECT 1 FROM messages WHERE session=sessions.id
-                       AND kind='permission' AND status='pending')
+                       AND kind='permission' AND status='pending'),
+                (SELECT count(*) FROM task_requests WHERE session=sessions.id AND state IN ('queued','paused')),
+                (SELECT id FROM task_requests WHERE session=sessions.id AND state='running')
              FROM sessions ORDER BY updated DESC, rowid DESC",
         )?;
         let sessions = sessions
@@ -264,6 +293,8 @@ impl Store {
                     "archived": r.get::<_, bool>(6)?,
                     "waiting": r.get::<_, bool>(7)?,
                     "running": running(&id),
+                    "queued": r.get::<_,usize>(8)?,
+                    "active_request":r.get::<_,Option<String>>(9)?,
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -285,7 +316,11 @@ impl Store {
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"projects":projects,"sessions":sessions,"messages":messages}))
+        let queue = match sid {
+            Some(s) => self.queue(s)?,
+            None => vec![],
+        };
+        Ok(json!({"projects":projects,"sessions":sessions,"messages":messages,"queue":queue}))
     }
 
     pub fn settings(&self) -> Result<Workspace> {
@@ -382,7 +417,8 @@ impl Store {
         running: impl Fn(&str) -> bool,
     ) -> Result<Vec<Thread>> {
         let mut rows=self.0.prepare("SELECT s.id,s.title,p.path,s.archived,s.adapter,s.model,f.body,
-            EXISTS(SELECT 1 FROM messages WHERE session=s.id AND kind='permission' AND status='pending'),coalesce(s.updated,0)
+            EXISTS(SELECT 1 FROM messages WHERE session=s.id AND kind='permission' AND status='pending'),coalesce(s.updated,0),
+            (SELECT count(*) FROM task_requests WHERE session=s.id AND state IN ('queued','paused'))
             FROM sessions s JOIN projects p ON s.project=p.id LEFT JOIN session_profiles f ON f.session=s.id
             ORDER BY s.updated DESC,s.rowid DESC")?;
         let mut sessions = vec![];
@@ -413,6 +449,12 @@ impl Store {
                 vec![]
             };
             sessions.push(Thread {
+                queued: r.get(9)?,
+                pending: if selected == Some(id.as_str()) {
+                    self.queue(&id)?
+                } else {
+                    vec![]
+                },
                 updated: r.get(8)?,
                 id,
                 name: r.get(1)?,

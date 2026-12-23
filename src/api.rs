@@ -12,7 +12,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{git, store::id, workbench::Workbench};
+use crate::{git, workbench::Workbench};
 
 #[derive(Clone)]
 pub struct App {
@@ -98,6 +98,8 @@ pub fn router(app: App) -> Router {
         .route("/api/sessions", post(create))
         .route("/api/sessions/{id}/prompt", post(prompt))
         .route("/api/sessions/{id}/control", post(control))
+        .route("/api/sessions/{id}/requests/{key}", get(task))
+        .route("/api/sessions/{id}/requests/{key}/wait", get(wait))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -137,13 +139,11 @@ async fn worktree(
     Json(p): Json<Worktree>,
 ) -> Reply {
     let root = app.host.project_path(&pid)?;
-    let folder = root.file_name().unwrap_or_default().to_string_lossy();
-    let target = app
-        .data
-        .join("worktrees")
-        .join(format!("{folder}-{}", &id()[..8]));
-    git::worktree(&root, &target, p.branch.trim()).await?;
-    Ok(Json(json!({"id":app.host.add_project(&target)?})))
+    let (id, path) = app
+        .host
+        .create_worktree(&root, &app.data, &p.branch)
+        .await?;
+    Ok(Json(json!({"id":id,"path":path})))
 }
 
 async fn changes(
@@ -165,6 +165,7 @@ async fn diff(State(app): State<App>, Path(pid): Path<String>, Query(q): Query<D
 
 #[derive(Deserialize)]
 struct Create {
+    session_id: Option<String>,
     project: String,
     adapter: String,
     model: Option<String>,
@@ -172,25 +173,59 @@ struct Create {
 async fn create(State(app): State<App>, Json(c): Json<Create>) -> Reply {
     let model = c.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
     Ok(Json(
-        json!({"id":app.host.create(&c.project,&c.adapter,model)?}),
+        json!({"id":app.host.launch(&c.project,&c.adapter,model,c.session_id)?}),
     ))
 }
 
 #[derive(Deserialize)]
 struct Prompt {
     text: String,
+    request_id: Option<String>,
 }
 async fn prompt(State(app): State<App>, Path(sid): Path<String>, Json(p): Json<Prompt>) -> Reply {
-    app.host.submit(sid, p.text)?;
-    Ok(Json(json!({"ok":true})))
+    let mut receipt = json!(app.host.send(sid, p.text, p.request_id)?);
+    receipt["ok"] = json!(true);
+    Ok(Json(receipt))
+}
+
+async fn task(State(app): State<App>, Path((sid, key)): Path<(String, String)>) -> Reply {
+    Ok(Json(json!(app.host.task(&sid, &key)?)))
+}
+#[derive(Deserialize)]
+struct Wait {
+    timeout_ms: Option<u64>,
+}
+async fn wait(
+    State(app): State<App>,
+    Path((sid, key)): Path<(String, String)>,
+    Query(q): Query<Wait>,
+) -> Reply {
+    let duration = std::time::Duration::from_millis(q.timeout_ms.unwrap_or(15_000));
+    Ok(Json(json!(
+        app.host.wait_request(&sid, &key, duration).await?
+    )))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
-    Cancel,
-    Decide { request: String, allow: bool },
-    Archive { archived: bool },
+    Cancel {
+        request_id: Option<String>,
+    },
+    Remove {
+        request_id: String,
+    },
+    Resume {
+        request_id: String,
+    },
+    Decide {
+        request: String,
+        allow: bool,
+        request_id: Option<String>,
+    },
+    Archive {
+        archived: bool,
+    },
 }
 async fn control(
     State(app): State<App>,
@@ -198,10 +233,21 @@ async fn control(
     Json(action): Json<Action>,
 ) -> Reply {
     match action {
-        Action::Cancel => app.host.control(&sid, Control::Cancel)?,
-        Action::Decide { request, allow } => {
-            app.host.control(&sid, Control::Decide { request, allow })?
+        Action::Cancel { request_id } => {
+            app.host
+                .control_request(&sid, request_id.as_deref(), Control::Cancel)?
         }
+        Action::Remove { request_id } => app.host.remove_queued(&sid, &request_id)?,
+        Action::Resume { request_id } => app.host.resume_queue(&sid, &request_id)?,
+        Action::Decide {
+            request,
+            allow,
+            request_id,
+        } => app.host.control_request(
+            &sid,
+            request_id.as_deref(),
+            Control::Decide { request, allow },
+        )?,
         Action::Archive { archived } => app.host.archive(&sid, archived)?,
     }
     Ok(Json(json!({"ok":true})))

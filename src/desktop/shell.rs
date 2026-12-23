@@ -593,6 +593,12 @@ impl Desk {
                 let t = &self.state.threads[i];
                 let stamp = if t.waiting {
                     "待审批".into()
+                } else if t.queued > 0 {
+                    if t.running {
+                        format!("排队 {}", t.queued)
+                    } else {
+                        format!("暂停 {}", t.queued)
+                    }
                 } else if t.running {
                     "运行中".into()
                 } else {
