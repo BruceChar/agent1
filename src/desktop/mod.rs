@@ -89,6 +89,8 @@ struct Desk {
     explorer: Explorer,
     host: Arc<Workbench>,
     state: Workspace,
+    full: Option<crate::full::FullWorkbench>,
+    opening_full: bool,
     dir: PathBuf,
     jobs: Vec<(agent_one::scheduler::Receipt, usize)>,
     revision: u64,
@@ -246,7 +248,8 @@ impl Desk {
             nav: shell::Navigation::new(w, cx),
             vcs: Default::default(),
             state,
-
+            full: crate::full::FullWorkbench::discover(&dir).ok(),
+            opening_full: false,
             dir,
             view: Page::Chat,
             bot: 0,

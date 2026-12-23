@@ -432,6 +432,31 @@ impl Desk {
         });
         groups
     }
+    fn open_full(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.opening_full {
+            return;
+        }
+        let Some(full) = self.full.clone() else {
+            return;
+        };
+        self.opening_full = true;
+        let project = self.state.root.clone();
+        let task = tokio::spawn(async move { full.launch(Some(&project)).await });
+        cx.spawn_in(w, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |desk, _, cx| {
+                desk.opening_full = false;
+                desk.notice = match result {
+                    Ok(Ok(())) => "项目已添加到完整工作台，可在其侧栏打开".into(),
+                    Ok(Err(error)) => format!("{error:#}"),
+                    Err(error) => error.to_string(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn sidebar(&self, width: Pixels, cx: &Context<Self>) -> Div {
         let mut nav = col()
             .gap(px(1.))
@@ -639,6 +664,25 @@ impl Desk {
                 d.child(div().mb_2().child(Input::new(&self.nav.filter)))
             })
             .child(list)
+            .when(self.full.is_some(), |d| {
+                d.child(
+                    btn(
+                        "open-full",
+                        if self.opening_full {
+                            "正在连接…"
+                        } else {
+                            "完整工作台"
+                        },
+                        Some(I::PanelRight),
+                        false,
+                        cx,
+                        Self::open_full,
+                    )
+                    .tooltip(|w, cx| {
+                        Tooltip::new("在独立的 Orca 试用窗口中添加当前项目").build(w, cx)
+                    }),
+                )
+            })
             .child(
                 btn(
                     "settings",

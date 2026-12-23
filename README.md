@@ -4,6 +4,8 @@
 
 ## 直接使用
 
+本试用分支提供双工作台。下载本分支构建中名称带 `Full` 的压缩包，完整解压，先启动 Agent One。在左下角点「完整工作台」，即可把当前目录加入独立的 Orca 试用窗口。普通安装包只包含原生版。安装、源码、数据边界和对照清单见[完整工作台试用说明](docs/full-workbench.md)。
+
 在 [Desktop 工作流](https://github.com/BruceChar/agent1/actions/workflows/desktop.yml) 中选择已通过的 main 构建，在 Artifacts 下下载对应系统的压缩包。Windows 解压后运行 `agent-one.exe`。macOS 解开外层和内层压缩包后打开 `Agent One.app`。Mac 应用包含 Intel 和 Apple Silicon 两种架构，仅本地签名，尚未通过 Apple 公证。
 
 首次打开时选择项目目录。默认引擎使用本机的 Codex CLI 和登录配置。若提示无法启动，在「引擎设置」中用文件选择器指定 Codex 程序。若提示需要登录，在本机完成 Codex 登录后点击「重试」。只读模式仍会把任务与引用发送到选定的引擎，请先核对提供商。

@@ -1,0 +1,4 @@
+[submodule "orca"]
+	path = upstream/orca
+	url = https://github.com/stablyai/orca.git
+	shallow = true

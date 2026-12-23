@@ -1,7 +1,7 @@
 name: Desktop
 on:
   push:
-    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout, codex/desktop-readiness, codex/conversation-answers, codex/app-server-adapter, codex/remove-stdio-entry, codex/local-agent-scheduler]
+    branches: [main, codex/gpui-native-workbench, codex/composer-model-effort, codex/conversation-layout, codex/desktop-readiness, codex/conversation-answers, codex/app-server-adapter, codex/remove-stdio-entry, codex/local-agent-scheduler, codex/orca-full-workbench]
   workflow_dispatch:
 permissions:
   contents: read
@@ -87,4 +87,51 @@ jobs:
         with:
           name: Agent-One-macOS
           path: target/Agent-One-macOS.zip
+          if-no-files-found: error
+      - name: Read pinned Orca source revision
+        if: github.ref == 'refs/heads/codex/orca-full-workbench'
+        id: upstream
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD:upstream/orca)" >> "$GITHUB_OUTPUT"
+      - name: Check out all Orca components
+        if: steps.upstream.outputs.sha != ''
+        uses: actions/checkout@v5
+        with:
+          repository: stablyai/orca
+          ref: ${{ steps.upstream.outputs.sha }}
+          path: upstream/orca
+          persist-credentials: false
+      - name: Assemble and test Windows preview
+        if: runner.os == 'Windows' && steps.upstream.outputs.sha != ''
+        shell: bash
+        env:
+          PREVIEW_RUNNER: ${{ runner.environment }}
+        run: |
+          python scripts/full-preview.py windows-x64 --native target/release/agent-one.exe --output target/full-windows
+          python scripts/check-full-preview.py target/full-windows windows
+          cd target/full-windows
+          7z a -tzip -mx=3 ../Agent-One-Full-Windows-x64.zip .
+      - name: Assemble and test macOS previews
+        if: runner.os == 'macOS' && steps.upstream.outputs.sha != ''
+        env:
+          PREVIEW_RUNNER: ${{ runner.environment }}
+        run: |
+          for arch in x64 arm64; do
+            dir="target/full-$arch"
+            python3 scripts/full-preview.py "macos-$arch" --native "target/release/Agent One.app" --output "$dir"
+            if [[ "$arch" == x64 ]]; then
+              mode=no-metal
+              devices=$(xcrun swift -e 'import Metal; print(MTLCopyAllDevices().count)')
+              if [[ "$devices" != 0 ]]; then mode=metal; fi
+              python3 scripts/check-full-preview.py "$dir" "$mode"
+            fi
+            ditto -c -k --sequesterRsrc --keepParent "$dir" "target/Agent-One-Full-macOS-$arch.zip"
+          done
+      - name: Upload full preview
+        if: steps.upstream.outputs.sha != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Agent-One-Full-${{ runner.os }}
+          path: target/Agent-One-Full-*.zip
+          compression-level: 0
           if-no-files-found: error

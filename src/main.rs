@@ -2,6 +2,7 @@
 use agent_one::{agent, api, store, workbench};
 #[cfg(any(windows, target_os = "macos"))]
 mod desktop;
+mod full;
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -28,6 +29,9 @@ struct Cli {
     /// 仅启动浏览器版，输出本机访问链接
     #[arg(long)]
     web: bool,
+    /// 打开试用包附带的完整 Orca 工作台，可指定项目路径
+    #[arg(long, conflicts_with_all = ["web","smoke_test","codex","acp","port"])]
+    full: bool,
     /// Start the native renderer and close after initialization (CI).
     #[arg(long, hide = true, conflicts_with = "web", requires = "data_dir")]
     smoke_test: bool,
@@ -101,6 +105,10 @@ fn main() -> Result<()> {
     }
     builder.recursive(true).create(&data)?;
     let data = data.canonicalize()?;
+    if cli.full {
+        let preview = full::FullWorkbench::discover(&data)?;
+        return tokio::runtime::Runtime::new()?.block_on(preview.launch(cli.project.as_deref()));
+    }
     let lock = File::create(data.join("instance.lock"))?;
     lock.try_lock().context("该数据目录已有 Agent One 在运行")?;
     let store = Store::new(Connection::open(data.join("sessions.sqlite3"))?)?;
@@ -163,6 +171,18 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_workbench_is_explicit_and_separate_from_web_and_smoke_tests() {
+        use super::{Cli, Parser};
+        let args = Cli::try_parse_from(["agent-one", "--full", "项目 A"]).expect("full workbench");
+        assert_eq!(args.project.unwrap(), std::path::PathBuf::from("项目 A"));
+        for other in ["--smoke-test", "--web"] {
+            assert!(
+                Cli::try_parse_from(["agent-one", "--full", other, "--data-dir", "."]).is_err()
+            );
+        }
+    }
+
     #[test]
     fn rejects_standalone_app_server_but_accepts_codex_in_the_workbench() {
         use super::{Cli, Parser};

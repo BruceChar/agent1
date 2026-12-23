@@ -4,6 +4,8 @@
 
 Local task admission and wait semantics are adapted from the agent conversation runtime in [stablyai/orca v1.4.320](https://github.com/stablyai/orca/tree/c8fecc7869c364120d9b0c0b45bdf128e4a5a538).
 
+The optional full preview also includes the upstream desktop application alongside Agent One. The pinned source is available in the `upstream/orca` Git submodule. Orca retains its own branding, third-party notices and component licenses.
+
 MIT License
 
 Copyright (c) 2026 Lovecast Inc.
