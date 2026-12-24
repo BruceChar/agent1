@@ -1,9 +1,10 @@
 use crate::app_server::Client;
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModelCatalog {
     pub options: Vec<ModelOption>,
     /// Only carry identifiers and display names into the UI, never auth settings.
@@ -15,7 +16,7 @@ pub struct ModelCatalog {
     pub configured_effort: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     pub name: String,

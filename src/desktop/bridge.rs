@@ -13,6 +13,12 @@ impl Desk {
     pub(super) fn sync_view(&mut self, selected: Option<String>) -> Result<()> {
         let revision = self.host.revision();
         let rows = self.host.threads(selected.as_deref())?;
+        let report = selected
+            .as_deref()
+            .map(|sid| self.host.team_for(sid))
+            .transpose()?
+            .flatten();
+        self.collaboration.sync(report);
         self.nav.projects = self.host.projects()?;
         let mut index = std::collections::HashMap::new();
         for (i, t) in self.state.threads.iter().enumerate() {
@@ -57,7 +63,8 @@ impl Desk {
         };
         if let Some(i) = job {
             let receipt = self.host.send(sid, text, None)?;
-            self.jobs.push((receipt, i));
+            self.state.jobs[i].receipt = Some(receipt);
+            self.save();
         } else {
             self.host.submit_composed(
                 sid.clone(),
@@ -94,76 +101,72 @@ impl Desk {
         if at_end {
             self.history.scroll_to_bottom();
         }
-        let mut remaining = Vec::new();
-        for (receipt, i) in std::mem::take(&mut self.jobs) {
-            let result = match self.host.task(&receipt.session, &receipt.request_id) {
-                Ok(task) if !task.terminal() => {
-                    remaining.push((receipt, i));
-                    continue;
-                }
-                Ok(task) => task.error.unwrap_or_else(|| "完成".into()),
-                Err(err) => format!("查询结果失败 · {err}"),
-            };
-            self.state.jobs[i].mark(Local::now().naive_local(), &result);
-            self.save();
+        if self.view == Page::Runs
+            && let Err(e) = self.refresh_run()
+        {
+            self.notice = e.to_string();
         }
-        self.jobs = remaining;
+        self.refresh_jobs();
         cx.notify();
     }
-    pub(super) fn events(&self, i: usize, idx: usize, t: &Turn, cx: &Context<Self>) -> Div {
-        let mut stack = col().gap_1();
-        for (n, e) in t.events.iter().enumerate() {
-            let title = e["title"].as_str().unwrap_or_default();
-            let detail = e["text"].as_str().unwrap_or_default();
-            let status = e["status"].as_str().unwrap_or_default();
-            let pending = e["kind"] == "permission" && status == "pending";
-            let header = format!("{title} · {status}");
-            let mut item = col()
-                .p_2()
-                .bg(rgb(FAINT))
-                .rounded(px(8.))
-                .child(label(header));
-            if !detail.is_empty() {
-                let display = if pending {
-                    detail.to_owned()
-                } else {
-                    detail.chars().take(320).collect()
-                };
-                item = item.child(div().text_size(px(13.)).child(display));
-            }
-            if pending {
-                let mut bar = row().gap_1();
-                for (allow, name) in [(false, "拒绝"), (true, "允许本次")] {
-                    if allow && e["can_allow"] != true {
-                        continue;
-                    }
-                    let request = e["id"].as_str().unwrap_or_default().to_owned();
-                    let sid = self.state.threads[i].id.clone();
-                    let key = t.id.clone();
-                    bar = bar.child(btn(
-                        format!("approval-{idx}-{n}-{allow}"),
-                        name,
-                        None,
-                        !allow,
-                        cx,
-                        move |s, _, _| {
-                            if let Err(e) = s.host.control_request(
-                                &sid,
-                                Some(&key),
-                                Control::Decide {
-                                    request: request.clone(),
-                                    allow,
-                                },
-                            ) {
-                                s.notice = e.to_string();
-                            }
-                        },
-                    ));
+
+    pub(super) fn refresh_jobs(&mut self) {
+        let mut changed = false;
+        for job in &mut self.state.jobs {
+            let Some(receipt) = &job.receipt else {
+                continue;
+            };
+            let result = match self.host.task(&receipt.session, &receipt.request_id) {
+                Ok(task) if !task.terminal() => continue,
+                Ok(task) => task.error.unwrap_or_else(|| "完成".into()),
+                Err(err) => {
+                    self.notice = format!("查询定时任务失败 · {err}");
+                    continue;
                 }
-                item = item.child(bar);
-            }
-            stack = stack.child(item);
+            };
+            job.receipt = None;
+            job.status = format!("{} · {result}", Local::now().format("%m/%d %H:%M"));
+            changed = true;
         }
-        stack
+        if changed {
+            self.save();
+        }
+    }
+    pub(super) fn approval_controls(
+        prefix: String,
+        sid: &str,
+        key: &str,
+        e: &serde_json::Value,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut bar = row().gap_1();
+        for (allow, name) in [(false, "拒绝"), (true, "允许本次")] {
+            if allow && e["can_allow"] != true {
+                continue;
+            }
+            let request = e["id"].as_str().unwrap_or_default().to_owned();
+            let sid = sid.to_owned();
+            let key = key.to_owned();
+            bar = bar.child(btn(
+                format!("{prefix}-{allow}"),
+                name,
+                None,
+                !allow,
+                cx,
+                move |s, _, _| {
+                    if let Err(e) = s.host.control_request(
+                        &sid,
+                        Some(&key),
+                        Control::Decide {
+                            request: request.clone(),
+                            allow,
+                        },
+                    ) {
+                        s.notice = e.to_string();
+                    }
+                },
+            ));
+        }
+        bar
     }
 }

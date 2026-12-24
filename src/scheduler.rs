@@ -1,19 +1,19 @@
 //! Local adaptation of Orca's send receipt and wait verdict. See THIRD_PARTY_NOTICES.md.
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) const MAX_PENDING: usize = 16;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
     AdmittedQueued,
     AdmittedSubmitted,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
     pub session: String,
     pub request_id: String,
@@ -42,17 +42,17 @@ pub(crate) fn validate_id(key: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pending {
     pub request_id: String,
     pub text: String,
     pub paused: bool,
     pub reason: Option<String>,
     #[serde(skip)]
-    pub(crate) composed: bool,
+    pub composed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Queued,
@@ -65,19 +65,44 @@ pub enum State {
     Paused,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Task {
     pub session: String,
     pub request_id: String,
     pub state: State,
     pub text: String,
     pub answer: String,
+    #[serde(skip)]
+    pub last_start: usize,
+    #[serde(skip)]
+    pub activity: Option<Activity>,
     pub outputs: Vec<String>,
     pub error: Option<String>,
     pub approvals: Vec<Value>,
 }
 
+/// A bounded preview of the latest tool item for the native conversation.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Activity {
+    pub title: String,
+    pub detail: String,
+    pub status: String,
+}
+
 impl Task {
+    /// The last assistant item, including its accumulated deltas.
+    pub fn last_message(&self) -> &str {
+        self.answer.get(self.last_start..).unwrap_or_default()
+    }
+
+    /// Earlier assistant items, without the separator before the last one.
+    pub fn commentary(&self) -> &str {
+        self.answer
+            .get(..self.last_start)
+            .and_then(|s| s.strip_suffix("\n\n"))
+            .unwrap_or_default()
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(
             self.state,

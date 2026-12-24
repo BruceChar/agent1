@@ -23,6 +23,7 @@ license.workspace = true
 default-run = "agent-one"
 
 [dependencies]
+tempfile.workspace = true
 agent-adapter = { path = "crates/adapter" }
 anyhow.workspace = true
 serde.workspace = true
@@ -54,5 +55,4 @@ debug = 0
 incremental = false
 
 [dev-dependencies]
-tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }

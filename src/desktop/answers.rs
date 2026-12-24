@@ -8,24 +8,33 @@ use markdown::mdast::{Code, List, Node, Table};
 #[derive(Default)]
 pub(super) struct Cache {
     thread: Option<usize>,
-    entries: std::collections::HashMap<usize, (String, Option<Node>)>,
+    entries: std::collections::HashMap<(usize, usize), (String, Option<Node>)>,
+    pub(super) expanded: Vec<String>,
 }
 
 impl Cache {
     pub(super) fn select(&mut self, thread: Option<usize>) {
         if self.thread != thread {
             self.entries.clear();
+            self.expanded.clear();
             self.thread = thread;
         }
     }
 
-    pub(super) fn render(&mut self, turn: usize, t: &Turn, cx: &Context<Desk>) -> Div {
-        let source = t.answer.trim_end();
+    pub(super) fn render(
+        &mut self,
+        turn: usize,
+        part: usize,
+        source: &str,
+        t: &Turn,
+        cx: &Context<Desk>,
+    ) -> Div {
+        let source = source.trim_end();
         let plain = || div().w_full().whitespace_normal().child(source.to_owned());
-        if t.status == "执行中" || source.len() > content::MAX_BYTES {
+        if t.status == "执行中" || t.answer.len() > content::MAX_BYTES {
             return plain();
         }
-        let (saved, parsed) = self.entries.entry(turn).or_default();
+        let (saved, parsed) = self.entries.entry((turn, part)).or_default();
         if saved != source {
             *parsed = content::parse(source);
             source.clone_into(saved);
@@ -35,7 +44,11 @@ impl Cache {
         };
         Layout {
             cx,
-            turn,
+            turn: if part == 0 {
+                turn.to_string()
+            } else {
+                format!("{turn}-{part}")
+            },
             code: 0,
             table: 0,
         }
@@ -45,7 +58,7 @@ impl Cache {
 
 struct Layout<'a, 'b> {
     cx: &'a Context<'b, Desk>,
-    turn: usize,
+    turn: String,
     code: usize,
     table: usize,
 }

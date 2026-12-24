@@ -682,6 +682,7 @@ impl Desk {
         let choice = self.selection();
         let active = self.active_catalog();
         let locked = self.running()
+            || self.collaboration.active().is_some()
             || self
                 .current
                 .is_some_and(|i| self.state.threads[i].queued > 0);

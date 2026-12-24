@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -21,6 +21,9 @@ use crate::{
 };
 
 mod dispatch;
+mod review;
+mod runs;
+mod teams;
 
 struct Active {
     key: String,
@@ -37,6 +40,7 @@ struct Input {
 }
 
 pub struct Workbench {
+    reviews: tokio::sync::Mutex<review::Cache>,
     adapters: Vec<Arc<dyn Adapter>>,
     inner: Mutex<Inner>,
     revision: watch::Sender<u64>,
@@ -45,16 +49,19 @@ pub struct Workbench {
 struct Inner {
     store: Store,
     running: HashMap<String, Active>,
+    pending_gates: HashSet<String>,
     idle: HashMap<String, Box<dyn AgentSession>>,
 }
 
 impl Workbench {
     pub fn new(store: Store, adapters: Vec<Arc<dyn Adapter>>) -> Arc<Self> {
         Arc::new(Self {
+            reviews: Default::default(),
             adapters,
             inner: Mutex::new(Inner {
                 store,
                 running: HashMap::new(),
+                pending_gates: HashSet::new(),
                 idle: HashMap::new(),
             }),
             revision: watch::channel(1).0,
@@ -147,6 +154,7 @@ impl Workbench {
 
     pub fn archive(&self, sid: &str, archived: bool) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        inner.store.check_team_idle(sid)?;
         ensure!(!inner.running.contains_key(sid), "请先停止会话");
         ensure!(!inner.store.has_queue(sid)?, "请先处理排队任务");
         inner.store.archive(sid, archived)?;
@@ -180,6 +188,11 @@ impl Workbench {
     pub fn revision(&self) -> u64 {
         *self.revision.borrow()
     }
+    /// Tool approvals suspend a turn. A task gate can precede the first turn entirely.
+    pub fn has_active_requests(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        !inner.running.is_empty() || !inner.pending_gates.is_empty()
+    }
     pub fn settings(&self) -> Result<Workspace> {
         self.inner.lock().unwrap().store.settings()
     }
@@ -206,6 +219,7 @@ impl Workbench {
     }
     pub fn set_inference(&self, sid: &str, choice: Inference) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        inner.store.check_team_idle(sid)?;
         ensure!(
             !inner.running.contains_key(sid) && !inner.store.has_queue(sid)?,
             "请在队列结束后调整模型或推理深度"

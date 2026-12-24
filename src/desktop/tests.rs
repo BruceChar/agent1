@@ -265,7 +265,7 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
     Ok(())
 }
 
-fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+pub(super) fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     cx.update(|w, app| w.draw(app).clear());
     let rect = cx
         .debug_bounds(selector)
@@ -430,7 +430,7 @@ fn with_answer(
     with_session(&temp, host, sid, check)
 }
 
-fn with_session(
+pub(super) fn with_session(
     temp: &tempfile::TempDir,
     host: std::sync::Arc<Workbench>,
     sid: String,
@@ -708,5 +708,506 @@ fn queue_remove_stop_resume_and_approve_by_mouse() -> Result<()> {
         assert_eq!(wait(second), State::Completed);
         assert_eq!(wait(&first), State::Cancelled);
         assert_eq!(host.threads(None).unwrap()[0].queued, 0);
+    })
+}
+
+#[test]
+fn parallel_board_opens_and_validates_before_dispatch() -> Result<()> {
+    with_answer("prior", |ui, desk| {
+        click(ui, "Runs");
+        click(ui, "run-launch");
+        ui.update(|_, app| assert!(desk.read(app).notice.contains("输入")));
+        click(ui, "run-review");
+        click(ui, "run-parallel");
+        click(ui, "new");
+        click(ui, "Runs");
+        assert!(ui.debug_bounds("run-launch").is_some());
+    })
+}
+
+#[test]
+fn fan_in_by_mouse_and_open_worker_conversation() -> Result<()> {
+    use agent_adapter::{
+        Adapter, AgentSession, Control, Descriptor, Emit, Event, OpenSession, Outcome,
+    };
+    use agent_one::orchestration::Phase;
+    use async_trait::async_trait;
+    use std::{sync::Arc, time::Duration};
+
+    struct Fixture;
+    #[async_trait]
+    impl Adapter for Fixture {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor {
+                id: "codex",
+                name: "Codex",
+                model_selection: true,
+                access: "none",
+            }
+        }
+        async fn open(&self, _: OpenSession) -> Result<Box<dyn AgentSession>> {
+            anyhow::bail!("unexpected writable session")
+        }
+        async fn open_configured(
+            &self,
+            _: OpenSession,
+            read_only: bool,
+        ) -> Result<Box<dyn AgentSession>> {
+            assert!(read_only);
+            Ok(Box::new(Fixture))
+        }
+    }
+    #[async_trait]
+    impl AgentSession for Fixture {
+        fn remote_id(&self) -> &str {
+            "fixture"
+        }
+        async fn prompt(
+            &mut self,
+            text: String,
+            _: &mut tokio::sync::mpsc::Receiver<Control>,
+            emit: Emit<'_>,
+        ) -> Result<Outcome> {
+            let answer = if text.contains("对照各项结果") {
+                assert_eq!(text.matches("独立结论").count(), 2);
+                "汇总完成"
+            } else {
+                "独立结论"
+            };
+            emit(Event::Text {
+                item: "1".into(),
+                text: answer.into(),
+                replace: false,
+            })?;
+            Ok(Outcome::Completed)
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let _enter = rt.enter();
+    let temp = tempfile::tempdir()?;
+    let host = Workbench::new(
+        Store::new(Connection::open_in_memory()?)?,
+        vec![Arc::new(Fixture)],
+    );
+    let project = host.add_project(temp.path())?;
+    let sid = host.create_native(&project, &Profile::default())?;
+    with_session(&temp, host.clone(), sid, |ui, desk| {
+        let refresh = |ui: &mut gpui::VisualTestContext| {
+            ui.update(|_, app| desk.update(app, |s, cx| s.refresh(cx)))
+        };
+        click(ui, "Runs");
+        click(ui, "run-example");
+        click(ui, "run-launch");
+        let run = host.recent_runs(&project).unwrap().remove(0);
+        let wait = || {
+            rt.block_on(host.wait_run(&run.id, Duration::from_secs(4)))
+                .unwrap()
+        };
+        assert_eq!(wait().state, Phase::Review);
+        refresh(ui);
+        click(ui, "run-pause");
+        assert!(wait().paused);
+        click(ui, "run-pause");
+        click(ui, "run-confirm-2");
+        let done = wait();
+        assert_eq!(done.state, Phase::Completed);
+        let final_task = done.steps[2].task.as_ref().unwrap();
+        assert_eq!(final_task.answer, "汇总完成");
+        refresh(ui);
+        click(ui, "run-list");
+        click(ui, "recent-run-0");
+        click(ui, "run-open-2");
+        ui.update(|_, app| {
+            assert_eq!(desk.read(app).view, Page::Chat);
+            assert_eq!(desk.read(app).selected_id().unwrap(), final_task.session);
+        });
+    })
+}
+
+#[test]
+fn scheduled_receipt_survives_window_recreation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::new(Connection::open_in_memory()?)?;
+    let sid = store.create_native(&store.project(temp.path())?, &Profile::default())?;
+    let id = store.begin(&sid, "scheduled", &[])?;
+    store.finish(&sid, &Ok(agent_adapter::Outcome::Completed))?;
+    let state = Workspace {
+        jobs: serde_json::from_value(serde_json::json!([{
+            "name":"定时检查","bot":0,"prompt":"scheduled","time":"09:00","period":0,
+            "active":false,"since":123,"status":"01/01 09:00 · 执行中",
+            "receipt":{"session":sid,"request_id":id,"delivery":"admitted_submitted"}
+        }]))?,
+        ..Default::default()
+    };
+    store.save_settings(&state)?;
+    assert!(store.settings()?.jobs[0].status.ends_with("执行中"));
+    let host = Workbench::new(store, vec![]);
+    with_session(&temp, host.clone(), sid, |ui, desk| {
+        ui.update(|_, app| {
+            desk.update(app, |s, _| {
+                s.state = host.settings().unwrap();
+                s.refresh_jobs();
+                let state = host.settings().unwrap();
+                assert!(state.jobs[0].status.ends_with("完成"));
+                assert!(state.jobs[0].receipt.is_none());
+                assert_eq!(state.jobs[0].since, 123);
+            })
+        })
+    })
+}
+
+#[test]
+fn edit_the_global_manager_and_create_a_specialist_by_mouse() -> Result<()> {
+    with_answer("就绪", |ui, desk| {
+        click(ui, "Bots");
+        for (button, name, style) in [
+            ("edit-0", "我的秘书", "简洁汇报，先给出结果"),
+            ("add", "自动化测试员", "核对实际测试状态"),
+        ] {
+            click(ui, button);
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| {
+                    let fields = &s.form.as_ref().unwrap().fields;
+                    fields[0].1.update(cx, |v, cx| v.set_value(name, w, cx));
+                    fields[1].1.update(cx, |v, cx| v.set_value(style, w, cx));
+                    cx.notify();
+                })
+            });
+            click(ui, "submit");
+        }
+        ui.update(|_, app| {
+            let saved = desk.read(app).host.settings().unwrap();
+            assert_eq!(saved.bots[0].name, "我的秘书");
+            assert_eq!(saved.bots[0].instructions, "简洁汇报，先给出结果");
+            assert_eq!(saved.bots.last().unwrap().name, "自动化测试员");
+        });
+    })
+}
+
+#[test]
+fn one_goal_runs_in_the_main_conversation() -> Result<()> {
+    team_by_mouse(false)
+}
+
+#[test]
+fn worktree_review_select_apply_and_undo_by_mouse() -> Result<()> {
+    team_by_mouse(true)
+}
+
+fn team_by_mouse(writable: bool) -> Result<()> {
+    use agent_adapter::{
+        Adapter, AgentSession, Control, Descriptor, Emit, Event, OpenSession, Outcome,
+    };
+    use async_trait::async_trait;
+    use std::{sync::Arc, time::Duration};
+    struct Local(bool);
+    #[async_trait]
+    impl Adapter for Local {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor {
+                id: "codex",
+                name: "Codex",
+                model_selection: true,
+                access: "none",
+            }
+        }
+        async fn open(&self, _: OpenSession) -> Result<Box<dyn AgentSession>> {
+            anyhow::bail!("unexpected write")
+        }
+        async fn open_configured(
+            &self,
+            input: OpenSession,
+            ro: bool,
+        ) -> Result<Box<dyn AgentSession>> {
+            if !ro {
+                assert!(self.0);
+                std::fs::write(input.cwd.join("feature.txt"), "change\n")?;
+            }
+            Ok(Box::new(Local(self.0)))
+        }
+    }
+    #[async_trait]
+    impl AgentSession for Local {
+        fn remote_id(&self) -> &str {
+            "local"
+        }
+        async fn prompt(
+            &mut self,
+            text: String,
+            rx: &mut tokio::sync::mpsc::Receiver<Control>,
+            emit: Emit<'_>,
+        ) -> Result<Outcome> {
+            let answer = if text.contains("[team:plan]") {
+                if self.0 {
+                    r#"{"tasks":[{"agent":"A","prompt":"inspect","write":true}]}"#
+                } else {
+                    r#"{"tasks":[{"agent":"A","prompt":"inspect","write":true,"acceptance":"附证据"},{"agent":"B","prompt":"核对","after":["A"]}]}"#
+                }
+            } else if text.contains("[team:review]") {
+                r#"{"tasks":[]}"#
+            } else if text.contains("[team:verify]") {
+                if self.0 {
+                    r#"{"goal_passed":true,"reason":"已复核","checks":[{"step":1,"passed":true,"evidence":"成员已报告修改"}]}"#
+                } else {
+                    r#"{"goal_passed":true,"reason":"已复核","checks":[{"step":1,"passed":true,"evidence":"核查记录"},{"step":2,"passed":true,"evidence":"复核记录"}]}"#
+                }
+            } else if text.contains("[team:final]") {
+                "最终答复"
+            } else if text.contains("核对") {
+                assert!(text.contains("独立结果"));
+                "复核完成"
+            } else {
+                emit(Event::Text {
+                    item: "progress".into(),
+                    text: "正在检查项目配置".into(),
+                    replace: false,
+                })?;
+                emit(Event::Activity {
+                    item: "check".into(),
+                    title: "运行检查".into(),
+                    detail: String::new(),
+                    status: "inProgress".into(),
+                })?;
+                emit(Event::ActivityDelta {
+                    item: "check".into(),
+                    detail: "本地检查已启动".into(),
+                })?;
+                emit(Event::Permission {
+                    request: "req1".into(),
+                    title: "tool".into(),
+                    detail: "demo".into(),
+                    can_allow: true,
+                })?;
+                assert!(
+                    matches!(rx.recv().await, Some(Control::Decide{request,allow:true}) if request=="req1")
+                );
+                "独立结果"
+            };
+            emit(Event::Text {
+                item: "1".into(),
+                text: answer.into(),
+                replace: false,
+            })?;
+            Ok(Outcome::Completed)
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let temp = tempfile::tempdir()?;
+    let data = tempfile::tempdir()?;
+    if writable {
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "core.autocrlf", "true"],
+            vec![
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(temp.path())
+                    .args(args)
+                    .output()?
+                    .status
+                    .success()
+            );
+        }
+    }
+    let host = Workbench::new(
+        Store::new(Connection::open_in_memory()?)?,
+        vec![Arc::new(Local(writable))],
+    );
+    let project = host.add_project(temp.path())?;
+    let sid = host.create_native(&project, &Profile::default())?;
+    with_session(&temp, host.clone(), sid, |ui, desk| {
+        ui.update(|w, app| {
+            desk.update(app, |s, cx| {
+                s.dir = data.path().to_owned();
+                s.composer.update(cx, |field, cx| {
+                    field.set_value(
+                        if writable {
+                            "/team 检查当前项目"
+                        } else {
+                            "检查当前项目"
+                        },
+                        w,
+                        cx,
+                    )
+                });
+                cx.notify();
+            })
+        });
+        click(ui, "send");
+        let runs = host.recent_runs(&project).unwrap();
+        assert_eq!(runs.len(), 1);
+        let wait = || {
+            rt.block_on(host.wait_run(&runs[0].id, Duration::from_secs(4)))
+                .unwrap()
+        };
+        assert_eq!(wait().state, agent_one::orchestration::Phase::Review);
+        let refresh = |ui: &mut gpui::VisualTestContext| {
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| s.refresh(cx));
+                w.draw(app).clear();
+            })
+        };
+        refresh(ui);
+        assert!(ui.debug_bounds("team-grant-1").is_some());
+        let await_button = |ui: &mut gpui::VisualTestContext, name: &'static str| {
+            let start = std::time::Instant::now();
+            while ui.update(|_, app| desk.read(app).collaboration.review.busy())
+                || ui.debug_bounds(name).is_none()
+            {
+                assert!(start.elapsed() < Duration::from_secs(20), "missing {name}");
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(25)).await });
+                ui.run_until_parked();
+                refresh(ui);
+            }
+        };
+        if writable {
+            click(ui, "team-grant-1");
+            await_button(ui, "team-approval-1-0-true");
+        } else {
+            assert!(ui.debug_bounds("team-acceptance-1").is_some());
+            click(ui, "team-board");
+            ui.update(|_, app| assert_eq!(desk.read(app).view, Page::Runs));
+            assert!(ui.debug_bounds("goal-work-2").is_some());
+            click(ui, "goal-leader");
+            ui.update(|_, app| assert_eq!(desk.read(app).view, Page::Chat));
+            click(ui, "team-toggle");
+            assert!(ui.debug_bounds("team-dependencies-2").is_some());
+            click(ui, "team-toggle");
+            click(ui, "team-readonly-1");
+        }
+        assert_eq!(wait().state, agent_one::orchestration::Phase::Waiting);
+        refresh(ui);
+        assert!(ui.debug_bounds("team-stream-1").is_some());
+        if !writable {
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| {
+                    s.composer
+                        .update(cx, |field, cx| field.set_value("附验证依据", w, cx));
+                    cx.notify();
+                })
+            });
+            click(ui, "team-guide");
+            assert_eq!(wait().team.unwrap().notes[0].text, "附验证依据");
+            refresh(ui);
+        }
+        assert!(ui.debug_bounds("team-activity-1").is_some());
+        ui.update(|_, app| {
+            let s = desk.read(app);
+            let leader = &s.state.threads[s.current.unwrap()];
+            assert!(leader.team_running && leader.team_waiting);
+        });
+        assert!(ui.debug_bounds("stop").is_some());
+        ui.update(|_, app| {
+            assert_eq!(
+                desk.read(app).collaboration.active().unwrap().id,
+                runs[0].id
+            );
+        });
+        click(ui, "team-approval-1-0-true");
+        let done = wait();
+        assert_eq!(done.state, agent_one::orchestration::Phase::Completed);
+        refresh(ui);
+        ui.update(|_, app| {
+            let s = desk.read(app);
+            assert_eq!(s.groups(app).iter().map(|g| g.1.len()).sum::<usize>(), 2);
+        });
+        if writable {
+            let file = temp.path().join("feature.txt");
+            assert!(!file.exists());
+            click(ui, "team-changes");
+            await_button(ui, "review-apply");
+            click(ui, "review-file-0");
+            await_button(ui, "review-file-0");
+            ui.update(|_, app| assert!(!desk.read(app).collaboration.review.can_apply()));
+            click(ui, "review-file-0");
+            await_button(ui, "review-apply");
+            assert!(!file.exists());
+            click(ui, "review-apply");
+            await_button(ui, "review-undo");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "change\n");
+            click(ui, "review-undo");
+            await_button(ui, "review-reload");
+            assert!(!file.exists());
+            return;
+        }
+        assert!(ui.debug_bounds("team-changes").is_none());
+        click(ui, "Bots");
+        click(ui, "specialist-edit-0");
+        ui.update(|w, app| {
+            desk.update(app, |s, cx| {
+                s.form.as_ref().unwrap().fields[0]
+                    .1
+                    .update(cx, |v, cx| v.set_value("核对测试记录", w, cx));
+                cx.notify();
+            })
+        });
+        click(ui, "submit");
+        assert_eq!(
+            host.specialists(temp.path()).unwrap()[0].instructions,
+            "核对测试记录"
+        );
+        click(ui, "Chat");
+        click(ui, "team-board");
+        assert!(ui.debug_bounds("goal-verdict").is_some());
+        click(ui, "goal-copy-audit");
+        ui.update(|_, cx| {
+            let report = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert!(
+                report.contains("检查当前项目")
+                    && report.contains("核查记录")
+                    && report.contains("复核记录")
+            );
+        });
+        click(ui, "run-list");
+        ui.update(|_, app| assert_eq!(desk.read(app).board.as_ref().unwrap().selected(), ""));
+        click(ui, "recent-run-0");
+        ui.update(|_, app| {
+            let desk = desk.read(app);
+            assert_eq!(desk.view, Page::Runs);
+            assert_eq!(desk.board.as_ref().unwrap().selected(), done.id);
+        });
+        click(ui, "goal-open-1");
+        ui.update(|_, app| {
+            assert_eq!(
+                desk.read(app).selected_id().unwrap(),
+                done.steps[1].task.as_ref().unwrap().session
+            )
+        });
+        click(ui, "team-leader");
+        click(ui, "team-toggle");
+        click(ui, "team-open-1");
+        click(ui, "team-leader");
+        ui.update(|_, app| {
+            let s = desk.read(app);
+            assert_eq!(s.view, Page::Chat);
+            assert_eq!(s.selected_id().unwrap(), done.team.unwrap().leader);
+            assert_eq!(
+                s.state.threads[s.current.unwrap()]
+                    .turns
+                    .last()
+                    .unwrap()
+                    .answer,
+                "最终答复"
+            );
+        });
     })
 }

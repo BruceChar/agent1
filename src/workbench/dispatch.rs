@@ -80,6 +80,7 @@ impl Workbench {
         if let Some(receipt) = inner.store.replay(&sid, &job.item, &job.text)? {
             return Ok(receipt);
         }
+        inner.store.check_team_idle(&sid)?;
         let busy = inner.running.contains_key(&sid);
         let receipt = Receipt::new(&sid, job.item.clone(), busy);
         let composed = job.picked.is_some();
@@ -179,6 +180,54 @@ impl Workbench {
         self.start(inner, sid.to_owned(), job, Admission::Queued)
     }
 
+    pub(super) fn start_planner(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        run: &crate::orchestration::Run,
+        team: &crate::team::Team,
+        refs: Vec<String>,
+        picked: Vec<PathBuf>,
+    ) -> Result<()> {
+        let step = &run.steps[0];
+        let context = teams::team_prompt(&inner.store, run, team, 0, false)?;
+        self.start(
+            inner,
+            team.leader.clone(),
+            Submission {
+                item: id(),
+                text: step.spec.prompt.clone(),
+                refs,
+                picked: Some(picked),
+            },
+            Admission::Team {
+                run: run.id.clone(),
+                attempt: step.attempt.clone(),
+                context,
+                writable: false,
+            },
+        )
+    }
+
+    pub(super) fn start_step(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        sid: String,
+        text: String,
+        source: Admission,
+    ) -> Result<()> {
+        self.start(
+            inner,
+            sid,
+            Submission {
+                item: id(),
+                text,
+                refs: vec![],
+                picked: matches!(source, Admission::Run { .. }).then(Vec::new),
+            },
+            source,
+        )
+    }
+
     fn start(
         self: &Arc<Self>,
         inner: &mut Inner,
@@ -204,14 +253,22 @@ impl Workbench {
         } else {
             Default::default()
         };
-        let prompt = if picked.is_some() {
+        let prompt = if matches!(source, Admission::Team { .. }) {
+            ""
+        } else if picked.is_some() {
             &controls.prompt
         } else {
             &text
         };
         let picked = picked.unwrap_or_default();
         let narrow = controls.read_only() && profile.as_ref().is_none_or(|p| p.model.writable);
-        let mut reusable = true;
+        let (run, context) = match &source {
+            Admission::Run { run, context, .. } | Admission::Team { run, context, .. } => {
+                (Some(run.clone()), context.as_str())
+            }
+            _ => (None, ""),
+        };
+        let mut reusable = run.is_none();
         let mut read_only = false;
         let track = adapter != "http" && (profile.is_some() || !refs.is_empty());
         let root = opts.cwd.clone();
@@ -224,6 +281,10 @@ impl Workbench {
         );
         let adapter: Arc<dyn Adapter> = if let Some(mut p) = profile {
             ensure!(p.model.adapter() == adapter, "会话配置与引擎不匹配");
+            if let Admission::Team { writable, .. } = &source {
+                ensure!(p.model.engine == Engine::Codex, "团队会话需要 Codex");
+                p.model.writable = *writable;
+            }
             if narrow {
                 ensure!(
                     p.model.engine != Engine::Acp,
@@ -232,7 +293,11 @@ impl Workbench {
                 p.model.writable = false;
             }
             read_only = !p.model.writable;
-            let instructions = controls.instructions(&settings, p.bot)?;
+            let instructions = if matches!(source, Admission::Team { .. }) {
+                teams::explicit_instructions(settings, &controls)?
+            } else {
+                controls.instructions(&settings, p.bot)?
+            };
             if matches!(p.model.engine, Engine::Dsh | Engine::Http) {
                 reusable = false;
                 let mut history = vec![json!({"role":"system","content":instructions})];
@@ -260,9 +325,14 @@ impl Workbench {
             request_id: item.clone(),
             model: opts.model.clone(),
             effort,
-            text: format!("{prefix}{prompt}{}", data.text),
+            text: format!("{prefix}{prompt}{context}{}", data.text),
             images: data.images,
             read_only,
+        };
+        let text = if context.is_empty() || matches!(source, Admission::Team { .. }) {
+            text
+        } else {
+            format!("{text}{context}")
         };
         inner
             .store
@@ -320,6 +390,11 @@ impl Workbench {
                 {
                     eprintln!("保存队列暂停状态失败 {e}");
                 }
+            }
+            if let Some(run) = run
+                && let Err(e) = host.drive_run(&mut inner, &run)
+            {
+                eprintln!("继续任务组失败 {e}");
             }
             host.notify();
         });

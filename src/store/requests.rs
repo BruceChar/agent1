@@ -1,6 +1,6 @@
 //! Durable task receipts. A running request's ID is the associated user message ID.
 use super::{Store, id};
-use crate::scheduler::{MAX_PENDING, Pending, Receipt, State, Task};
+use crate::scheduler::{Activity, MAX_PENDING, Pending, Receipt, State, Task};
 use agent_adapter::Outcome;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -8,6 +8,17 @@ use serde_json::json;
 
 pub(crate) enum Admission {
     Direct,
+    Run {
+        run: String,
+        attempt: String,
+        context: String,
+    },
+    Team {
+        run: String,
+        attempt: String,
+        context: String,
+        writable: bool,
+    },
     Composed,
     Queued,
 }
@@ -94,6 +105,12 @@ impl Store {
             tx.execute("UPDATE task_requests SET state='queued',error=NULL WHERE session=? AND state='paused'",[sid])?;
         } else {
             tx.execute("INSERT INTO task_requests(id,session,state,composed,queued) VALUES(?,?,'running',?,0)",params![key,sid,matches!(source,Admission::Composed)])?;
+            if let Admission::Run { attempt, .. } | Admission::Team { attempt, .. } = source {
+                ensure!(tx.execute(
+                    "UPDATE run_attempts SET request=? WHERE id=? AND request IS NULL AND error IS NULL",
+                    params![key,attempt],
+                )? == 1, "步骤已派发");
+            }
         }
         Ok(())
     }
@@ -106,11 +123,14 @@ impl Store {
             Err(e) => ("failed", Some(format!("{e:#}"))),
         };
         tx.execute("UPDATE messages SET status='expired',can_allow=0 WHERE session=? AND kind='permission' AND status='pending'", [sid])?;
-        let changed = tx.execute(
-            "UPDATE task_requests SET state=?,error=? WHERE session=? AND state='running'",
+        let key: String = tx.query_row(
+            "UPDATE task_requests SET state=?,error=? WHERE session=? AND state='running' RETURNING id",
             params![state, reason, sid],
-        )?;
-        ensure!(changed == 1, "任务已结束或不存在");
+            |row| row.get(0),
+        ).optional()?.context("任务已结束或不存在")?;
+        if state == "completed" {
+            self.check_team_result(sid, &key)?;
+        }
         if let Some(text) = reason {
             let kind = if state == "failed" { "error" } else { "info" };
             tx.execute(
@@ -199,12 +219,30 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let mut answers=self.0.prepare("SELECT text FROM messages WHERE session=? AND kind='assistant' AND item GLOB ? ORDER BY rowid")?;
-        let answer = answers
+        let parts = answers
             .query_map(params![sid, format!("{key}:text:*")], |r| {
                 r.get::<_, String>(0)
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .join("\n\n");
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Item boundaries come from the adapter. Paragraphs within an item are data.
+        let answer = parts.join("\n\n");
+        let last_start = answer.len() - parts.last().map_or(0, String::len);
+        let activity = self
+            .0
+            .query_row(
+                "SELECT substr(title,1,256),substr(text,-1024),substr(status,1,64)
+             FROM messages WHERE session=? AND kind='tool' AND item GLOB ?
+             ORDER BY rowid DESC LIMIT 1",
+                params![sid, format!("{key}:tool:*")],
+                |r| {
+                    Ok(Activity {
+                        title: r.get(0)?,
+                        detail: r.get(1)?,
+                        status: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
         let mut approvals = vec![];
         if state == State::Waiting {
             let mut stmt=self.0.prepare("SELECT item,title,text,can_allow FROM messages WHERE session=? AND kind='permission' AND status='pending' ORDER BY rowid")?;
@@ -223,6 +261,8 @@ impl Store {
             state,
             text,
             answer,
+            last_start,
+            activity,
             error,
             approvals,
             outputs: outputs

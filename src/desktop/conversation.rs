@@ -77,6 +77,11 @@ impl Desk {
             self.notice = issue.hint().into();
         } else if !self.model().configured() {
             self.edit(Page::Model, None, w, cx);
+        } else if let Some(result) = self.team_input(&text, cx) {
+            match result {
+                Ok(()) => self.clear(w, cx),
+                Err(e) => self.notice = format!("{e:#}"),
+            }
         } else if let Err(e) = agent_one::directives::Directives::parse(&self.state, &text) {
             self.notice = e.to_string();
         } else if let Err(e) = files::prepare_picked(
@@ -101,7 +106,10 @@ impl Desk {
         let Some(turn) = thread.turns.last() else {
             return;
         };
-        if thread.archived || thread.running || matches!(turn.status.as_str(), "完成" | "执行中")
+        if thread.archived
+            || thread.running
+            || turn.team_step.is_some()
+            || matches!(turn.status.as_str(), "完成" | "执行中")
         {
             return;
         }
@@ -124,9 +132,11 @@ impl Desk {
 
     pub(super) fn chat(&mut self, width: Pixels, w: &Window, cx: &mut Context<Self>) -> Div {
         let configured = self.model().configured();
+        let surface_width = width.min(px(822.));
+        let content_width = surface_width - px(48.);
         let mut surface = col()
-            .w_full()
-            .max_w(px(822.))
+            .w(surface_width)
+            .min_w_0()
             .mx_auto()
             .h_full()
             .px(px(24.))
@@ -135,6 +145,8 @@ impl Desk {
         if let Some(i) = self.current {
             let mut log = col()
                 .id("conversation")
+                .w(content_width)
+                .min_w_0()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -142,34 +154,42 @@ impl Desk {
                 .py(px(26.))
                 .gap(px(32.));
             let thread = &self.state.threads[i];
+            if let Some(card) = self.team_card(&thread.id, cx) {
+                log = log.child(card);
+            }
             for (idx, t) in thread.turns.iter().enumerate() {
+                let summary = self.collaboration.stage(t) == Some(agent_one::team::Stage::Final);
+                if t.team_step.is_some() && !summary {
+                    continue;
+                }
+                let waiting = t.status == "执行中" && t.answer.is_empty() && t.events.is_empty();
                 let msg = col()
                     .w_full()
                     .flex_none()
                     .gap(px(13.))
                     .text_size(px(15.))
                     .line_height(px(25.))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .max_w(relative(0.82))
-                            .bg(rgb(0xeaf3fc))
-                            .rounded(px(19.))
-                            .px(px(16.))
-                            .py(px(9.))
-                            .child(t.question.clone()),
-                    )
+                    .when(!summary, |d| {
+                        d.child(
+                            div()
+                                .ml_auto()
+                                .max_w(relative(0.82))
+                                .bg(rgb(0xeaf3fc))
+                                .rounded(px(19.))
+                                .px(px(16.))
+                                .py(px(9.))
+                                .child(t.question.clone()),
+                        )
+                    })
                     .when(!t.references.is_empty(), |d| {
                         d.child(label(format!("引用 · {}", t.references.join("、"))).ml_auto())
                     })
-                    .when(!t.answer.is_empty(), |d| {
-                        d.child(self.answers.render(idx, t, cx))
-                    })
-                    .when(!t.events.is_empty(), |d| {
-                        d.child(self.events(i, idx, t, cx))
+                    .when(!t.answer.is_empty() || !t.events.is_empty(), |d| {
+                        d.child(self.answers.timeline(&thread.id, idx, t, cx))
                     })
                     .when(t.status != "完成", |d| {
-                        let can_edit = !thread.archived
+                        let can_edit = !summary
+                            && !thread.archived
                             && !thread.running
                             && idx + 1 == thread.turns.len()
                             && t.status != "执行中";
@@ -177,10 +197,17 @@ impl Desk {
                             row()
                                 .gap_2()
                                 .child(
-                                    label(t.status.clone())
-                                        .min_w_0()
-                                        .flex_1()
-                                        .whitespace_normal(),
+                                    label(if waiting {
+                                        "已发送，等待引擎回复…".into()
+                                    } else if t.status == "执行中" && thread.waiting {
+                                        "等待工具审批".into()
+                                    } else {
+                                        t.status.clone()
+                                    })
+                                    .debug_selector(|| format!("turn-status-{idx}"))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .whitespace_normal(),
                                 )
                                 .when(can_edit, |r| {
                                     r.child(
@@ -255,12 +282,13 @@ impl Desk {
                             .text_size(px(27.))
                             .line_height(px(38.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if self.bot == 0 {
-                                "今天想做什么？".to_owned()
-                            } else {
-                                self.state.bots[self.bot].name.clone()
-                            }),
+                            .child(self.state.bots[self.bot].name.clone()),
                     )
+                    .when(self.bot == 0 && self.model().engine == Engine::Codex, |d| {
+                        d.child(label(
+                            "告诉我你的目标，我来安排助手执行并跟进验收。输入 @ 可直接选择助手。",
+                        ))
+                    })
                     .child(
                         btn(
                             "project",
@@ -314,20 +342,66 @@ impl Desk {
         }
         bar = self.inference_bar(bar, width < px(560.), cx);
         let mut right = row().gap(px(2.));
-        let active = self.busy.is_some() || self.running();
+        let team = self
+            .collaboration
+            .active()
+            .and_then(|r| Some((r, r.team.as_ref()?)));
+        let leader = team.filter(|(_, t)| {
+            self.current
+                .is_some_and(|i| t.leader == self.state.threads[i].id)
+        });
+        let active = self.busy.is_some() || self.running() || leader.is_some();
         let empty = self.composer.read(cx).value().trim().is_empty();
-        if self.running() && !empty && self.busy.is_none() {
+        if let Some((_, t)) = leader
+            && !empty
+            && self.busy.is_none()
+        {
+            right = if t.verifying() || t.finalizing() {
+                right.child(label("完成后可追问"))
+            } else {
+                right.child(btn(
+                    "team-guide",
+                    "补充要求",
+                    None,
+                    false,
+                    cx,
+                    |s, w, cx| s.send(w, cx),
+                ))
+            };
+        } else if team.is_none() && self.running() && !empty && self.busy.is_none() {
             right = right.child(btn("queue-send", "排队", None, false, cx, |s, w, cx| {
                 s.send(w, cx)
             }));
         }
-        let send = if active {
+        let send = if let Some((_, t)) = team
+            && leader.is_none()
+            && self.busy.is_none()
+        {
+            let sid = t.leader.clone();
+            icon_button(
+                "back-to-leader",
+                "返回主会话补充要求",
+                I::ArrowLeft,
+                cx,
+                move |s, w, cx| s.open_member(&sid, w, cx),
+            )
+        } else if active {
+            let run_id = leader
+                .filter(|_| self.busy.is_none())
+                .map(|(r, _)| r.id.clone());
+            let tip = if run_id.is_some() {
+                "停止整个目标"
+            } else {
+                "停止"
+            };
             let target = self.current.filter(|_| self.busy.is_none()).and_then(|i| {
                 let t = &self.state.threads[i];
                 Some((t.id.clone(), t.turns.last()?.id.clone()))
             });
-            btn("stop", "", None, false, cx, move |s, _, _| {
-                if let Some((sid, key)) = &target {
+            btn("stop", "", None, false, cx, move |s, _, cx| {
+                if let Some(rid) = &run_id {
+                    s.team_action(rid, agent_one::orchestration::Action::Cancel, cx);
+                } else if let Some((sid, key)) = &target {
                     if let Err(e) =
                         s.host
                             .control_request(sid, Some(key), agent_adapter::Control::Cancel)
@@ -339,7 +413,7 @@ impl Desk {
                 }
             })
             .child(div().size(px(11.)).rounded(px(2.)).bg(rgb(WHITE)))
-            .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("停止").build(w, cx))
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
         } else {
             let tip = if !configured {
                 "配置模型"
@@ -369,14 +443,15 @@ impl Desk {
                 .px_0()
                 .justify_center()
                 .rounded_full()
-                .when(empty && !active && configured, |d| {
+                .when(empty && !active && configured && team.is_none(), |d| {
                     d.opacity(0.25).cursor_default()
                 }),
         );
         bar = bar.child(gap()).child(right.ml_auto());
         let composer = col()
             .debug_selector(|| "composer".into())
-            .w_full()
+            .w(content_width)
+            .min_w_0()
             .flex_none()
             .bg(rgb(WHITE))
             .border_1()
@@ -484,6 +559,9 @@ impl Desk {
                 )
             })
             .when_some(self.task_queue(cx), |d, q| d.child(q))
+            .when_some(self.terminal_panel(content_width, cx), |d, panel| {
+                d.child(panel)
+            })
             .child(composer)
             .child(footer)
             .when(self.current.is_none(), |d| d.child(div().h(px(34.))))

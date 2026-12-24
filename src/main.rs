@@ -23,6 +23,10 @@ use crate::{
 #[derive(Parser)]
 #[command(version, about = "Agent One · 本地 Agent 开发工作台")]
 struct Cli {
+    /// An attached window communicates only through inherited pipes.
+    #[cfg(all(not(test), any(windows, target_os = "macos")))]
+    #[arg(long, hide = true, conflicts_with_all = ["web", "smoke_test"])]
+    native_window: bool,
     /// 启动项目路径
     project: Option<PathBuf>,
     /// 仅启动浏览器版，输出本机访问链接
@@ -89,6 +93,12 @@ fn codex_executable(path: PathBuf, native: bool) -> Result<PathBuf> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    #[cfg(all(not(test), any(windows, target_os = "macos")))]
+    if cli.native_window {
+        let runtime = tokio::runtime::Runtime::new()?;
+        let _entered = runtime.enter();
+        return desktop::attach();
+    }
     let data = cli
         .data_dir
         .or_else(|| dirs::data_local_dir().map(|p| p.join("agent-one")))
@@ -101,8 +111,30 @@ fn main() -> Result<()> {
     }
     builder.recursive(true).create(&data)?;
     let data = data.canonicalize()?;
-    let lock = File::create(data.join("instance.lock"))?;
-    lock.try_lock().context("该数据目录已有 Agent One 在运行")?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("instance.lock"))?;
+    if let Err(err) = lock.try_lock() {
+        #[cfg(all(not(test), any(windows, target_os = "macos")))]
+        if !cli.web
+            && !cli.smoke_test
+            && matches!(err, std::fs::TryLockError::WouldBlock)
+            && desktop::wake(&data)?
+        {
+            return Ok(());
+        }
+        #[cfg(all(not(test), any(windows, target_os = "macos")))]
+        if !cli.web && !cli.smoke_test && matches!(err, std::fs::TryLockError::WouldBlock) {
+            lock.try_lock().context("该数据目录已有 Agent One 在运行")?;
+        } else {
+            return Err(err).context("该数据目录已有 Agent One 在运行");
+        }
+        #[cfg(any(test, not(any(windows, target_os = "macos"))))]
+        return Err(err).context("该数据目录已有 Agent One 在运行");
+    }
     let store = Store::new(Connection::open(data.join("sessions.sqlite3"))?)?;
     let project = match cli.project {
         Some(path) => store.project(&path)?,
@@ -122,10 +154,11 @@ fn main() -> Result<()> {
             }
         }
     };
-    let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(Codex(codex_executable(
+    let codex = codex_executable(
         cli.codex,
         !cli.web && cfg!(any(windows, target_os = "macos")),
-    )?))];
+    )?;
+    let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(Codex(codex.clone()))];
     if let Some(program) = cli.acp {
         adapters.push(Arc::new(Acp {
             program: executable(program)?,
@@ -137,7 +170,10 @@ fn main() -> Result<()> {
     #[cfg(any(windows, target_os = "macos"))]
     if !cli.web {
         let _entered = runtime.enter();
-        return desktop::run(host, data, project, cli.smoke_test);
+        #[cfg(not(test))]
+        return runtime.block_on(desktop::serve(host, data, project, cli.smoke_test, codex));
+        #[cfg(test)]
+        return desktop::window(host, data, project, cli.smoke_test, None, false);
     }
     let listener = runtime.block_on(TcpListener::bind(("127.0.0.1", cli.port)))?;
     let address = listener.local_addr()?.to_string();

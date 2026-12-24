@@ -1,6 +1,7 @@
 //! Client for the stable Codex App Server v2 protocol over local JSONL.
 //! The CLI owns authentication, execution and thread persistence.
 mod approvals;
+mod terminal;
 mod turn;
 pub(crate) use turn::{Notification, Update};
 
@@ -42,7 +43,11 @@ struct Sandbox {
 
 impl Client {
     pub(crate) async fn connect(program: &Path, cwd: &Path) -> Result<Self> {
-        let args = STDIO_ARGS.map(str::to_owned);
+        Self::connect_with(program, cwd, &STDIO_ARGS).await
+    }
+
+    async fn connect_with(program: &Path, cwd: &Path, args: &[&str]) -> Result<Self> {
+        let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut rpc = Rpc::spawn(program, &args, cwd, false)?;
         let hello = rpc.call("initialize", json!({
             "clientInfo":{"name":"agent_one","title":"Agent One","version":env!("CARGO_PKG_VERSION")},

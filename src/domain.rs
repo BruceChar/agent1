@@ -31,6 +31,8 @@ pub struct Server {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::scheduler::Receipt>,
     #[serde(default)]
     pub root: PathBuf,
     pub name: String,
@@ -72,6 +74,8 @@ impl Job {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Turn {
     pub id: String,
+    #[serde(skip)]
+    pub team_step: Option<usize>,
     pub events: Vec<Value>,
     #[serde(default)]
     pub references: Vec<String>,
@@ -83,6 +87,12 @@ pub struct Turn {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Thread {
+    #[serde(skip)]
+    pub team_member: bool,
+    #[serde(skip)]
+    pub team_running: bool,
+    #[serde(skip)]
+    pub team_waiting: bool,
     #[serde(default)]
     pub updated: i64,
     pub id: String,
@@ -251,8 +261,12 @@ impl Default for Workspace {
             chat_choice: None,
             bots: vec![
                 bot(
-                    "通用助手",
-                    "依据用户提供的内容作答。区分已知事实与推测。",
+                    "全能管家",
+                    concat!(
+                        "协助用户管理项目和日常事务。简单问题直接回答，复杂目标拆分任务，",
+                        "明确分工、依赖和验收条件，跟进进度并核对交付依据。",
+                        "用自然、简洁的语言先说结果，区分事实与推测，主动说明阻塞和未验证项。"
+                    ),
                     None,
                 ),
                 bot("会议助手", "协助用户整理会议内容。", Some("meeting-notes")),
@@ -303,8 +317,17 @@ impl Workspace {
                     .all(|j| j.bot < self.bots.len() && j.period < PERIODS.len()),
             "工作台设置不完整"
         );
+        let first = &self.bots[0];
+        if first.name == "通用助手"
+            && first.instructions == "依据用户提供的内容作答。区分已知事实与推测。"
+            && first.skills.is_empty()
+            && first.servers.is_empty()
+            && !self.bots.iter().any(|b| b.name == "全能管家")
+        {
+            self.bots[0] = Workspace::default().bots.remove(0);
+        }
         for job in &mut self.jobs {
-            if job.status.ends_with(" · 执行中") {
+            if job.receipt.is_none() && job.status.ends_with(" · 执行中") {
                 job.status = "上次运行中断".into();
             }
         }
@@ -376,9 +399,33 @@ pub fn import_skill(path: &Path) -> Result<Skill> {
 mod tests {
     use super::*;
     #[test]
+    fn migrate_only_the_original_unmodified_bot() -> Result<()> {
+        let mut state = Workspace::default();
+        state.bots[0].name = "通用助手".into();
+        state.bots[0].instructions = "依据用户提供的内容作答。区分已知事实与推测。".into();
+        state.validate()?;
+        assert_eq!(state.bots[0].name, "全能管家");
+        Ok(())
+    }
+
+    #[test]
+    fn new_workspaces_have_a_steward_and_preserve_existing_roles() -> Result<()> {
+        let mut state = Workspace::default();
+        assert_eq!(state.bots[0].name, "全能管家");
+        state.bots[0].name = "已有助手".into();
+        state.bots[0].instructions = "沿用自己的职责".into();
+        let mut restored: Workspace = serde_json::from_str(&serde_json::to_string(&state)?)?;
+        restored.validate()?;
+        assert_eq!(restored.bots[0].name, "已有助手");
+        assert_eq!(restored.instructions(0)?, "沿用自己的职责");
+        Ok(())
+    }
+
+    #[test]
     fn no_replay() {
         let time = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
         let mut j = Job {
+            receipt: None,
             root: PathBuf::new(),
             name: "周报".into(),
             bot: 0,

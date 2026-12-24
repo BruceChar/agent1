@@ -57,7 +57,19 @@ Codex 和 ACP 可保持长连接并使用远端会话 ID 恢复。[短连接适�
 
 只读连接拒绝写入审批，恢复时校验远端线程 ID 和返回的沙箱。按服务端可选动作展示一次性授权，不扩大为会话或持久规则。服务端主动撤销审批时同步撤下工作台按钮。额外权限请求返回空授权，不自动回答需要人工输入的请求。工具输出按 item 追加并限制在 32,000 字符，结束快照覆盖增量。变更摘要不保存整份补丁。
 
-使用临时目录和独立的 `CODEX_HOME` 做真实 CLI 验证。使用 `fixtures/codex.rs` 在两个平台复现跨回合乱序、审批撤销、工具增量和中断，不向在线模型发请求。
+Codex 公开的进度文本按原顺序显示。回合报告完成时，最后一个 `agentMessage` 须有非空正文。`commentary` 和 `partial_answer` 只代表进度，不能充当最终答复。旧版未标注 `phase` 的非空回复和仅有增量的回复仍可完成。结束快照缺少正文或只有空白时，只保留同一消息已收到的增量。取消和服务端失败沿用原终态。
+
+公开的 MCP 进度消息、文件变更路径会按原工具 ID 更新。工具活动只展示动作或工具名和可公开的进度，不写入调用参数、搜索词、子任务提示、补丁正文或模型内部推理。需要审批的命令仍通过独立的审批事件展示。
+
+使用 `fixtures/codex.rs` 在两个平台复现跨回合乱序、审批撤销、工具增量和中断，不向在线模型发请求。
+
+### 人工工作树终端
+
+用户显式打开已获准写入的工作树终端后，`Codex::terminal` 在独立的 stdio 连接上调用 `command/exec`，设置 `tty: true` 和工作树目录。Windows 需要支持 [MXC 沙箱](https://developers.openai.com/codex/windows/)，使用系统 `cmd.exe /D`，Unix 使用 `/bin/sh -i`。请求限制为工作区写入，不追加网络权限或临时目录写权限。启动失败时不切换到无沙箱模式。
+
+终端只接受人工输入、尺寸调整和停止。输入通过 `command/exec/write` 发送，输出从相同进程的 `command/exec/outputDelta` 解码为原始终端字节。控制或输出通道断开时请求终止，正常结束返回进程退出码。输入和输出不进入模型会话、任务事件或历史记录。这条独立连接不改变 `turn/start` 中工具的执行参数。
+
+测试使用 `crates/adapter/tests/fixtures/terminal.rs` 模拟终端。验证本机 Codex 时，在独立进程中将 `CODEX_HOME` 指向空的临时目录并移除 API 密钥环境变量，运行 `cargo test --locked -p agent-adapter --test terminal codex_terminal_local_sandbox -- --ignored --exact`。用例验证工作树内可写、相邻路径不可写，并核对终端退出码。
 
 ### 协议对照
 
@@ -67,7 +79,7 @@ Codex 和 ACP 可保持长连接并使用远端会话 ID 恢复。[短连接适�
 | 新建与恢复 | thread/start、thread/resume | session/new、session/load |
 | 提交 | turn/start | session/prompt |
 | 消息 | item/agentMessage/delta、item/completed | session/update 的 agent_message_chunk |
-| 工具与计划 | item/started、item/completed、item/commandExecution/outputDelta、item/plan/delta、turn/plan/updated、turn/diff/updated | tool_call、tool_call_update |
+| 工具与计划 | item/started、item/completed、item/commandExecution/outputDelta、item/mcpToolCall/progress、item/fileChange/patchUpdated、item/plan/delta、turn/plan/updated、turn/diff/updated | tool_call、tool_call_update |
 | 审批 | 命令和文件变更的 requestApproval、serverRequest/resolved | session/request_permission |
 | 中断 | turn/interrupt | session/cancel |
 | 结束 | turn/completed | prompt 结果中的 stopReason |

@@ -8,11 +8,11 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use acp::Acp;
-pub use codex::{Codex, ModelCatalog, ModelOption};
+pub use codex::{Codex, ModelCatalog, ModelOption, TerminalControl};
 
 #[derive(Clone, Serialize)]
 pub struct Descriptor {
@@ -29,7 +29,7 @@ pub struct OpenSession {
     pub model: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum Control {
     Cancel,
     Decide { request: String, allow: bool },

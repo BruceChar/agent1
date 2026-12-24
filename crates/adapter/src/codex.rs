@@ -14,6 +14,28 @@ use tokio::sync::mpsc;
 
 pub struct Codex(pub PathBuf);
 
+/// Controls for an explicitly opened human-operated worktree terminal.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub enum TerminalControl {
+    Write(Vec<u8>),
+    Resize { cols: u16, rows: u16 },
+    Stop,
+}
+
+impl Codex {
+    /// Run a dedicated PTY until the shell exits or the owner closes its channels.
+    pub async fn terminal(
+        &self,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        controls: &mut mpsc::Receiver<TerminalControl>,
+        output: mpsc::Sender<Vec<u8>>,
+    ) -> Result<i32> {
+        Client::terminal(&self.0, cwd, cols, rows, controls, output).await
+    }
+}
+
 #[async_trait]
 impl Adapter for Codex {
     fn descriptor(&self) -> Descriptor {
@@ -92,10 +114,11 @@ impl AgentSession for Session {
                 controls,
             )
             .await?;
+        let mut reply = events::Reply::default();
         loop {
             match turn.next(controls, emit).await? {
-                Update::Notice(event) => events::dispatch(event, emit)?,
-                Update::Done(result) => return Ok(result),
+                Update::Notice(event) => reply.dispatch(event, emit)?,
+                Update::Done(result) => return reply.finish(result),
             }
         }
     }
