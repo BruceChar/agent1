@@ -106,9 +106,15 @@ impl Workbench {
             "无效的写入授权"
         );
         let context = team.prompt(run, index, writable)?;
-        let project = approved
-            .or(prior_space(&inner.store, run, team, index)?)
-            .unwrap_or_else(|| run.project.clone());
+        let verify = duty.stage == crate::team::Stage::Verify;
+        let project = if verify {
+            ensure!(!writable, "验收会话只能只读");
+            run.project.clone()
+        } else {
+            approved
+                .or(prior_space(&inner.store, run, team, index)?)
+                .unwrap_or_else(|| run.project.clone())
+        };
         ensure!(
             !writable || project != run.project,
             "不能向原工作区授予写权限"
@@ -116,6 +122,10 @@ impl Workbench {
         let model = inner.store.run_model(&run.id)?;
         let sid = if duty.lead_turn() {
             team.leader.clone()
+        } else if verify {
+            inner
+                .store
+                .create_native(&project, &Profile { model, bot: 0 })?
         } else {
             worker_session(&mut inner.store, run, team, index, &project, model)?
         };

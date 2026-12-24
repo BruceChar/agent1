@@ -182,17 +182,21 @@ impl Desk {
             );
         }
         let expanded = self.collaboration.expanded;
-        let done = run
-            .steps
+        let mut head = format!("团队协作   ·   {}", runs::phase(run.state));
+        let tasks = team
+            .duties
             .iter()
-            .filter(|s| s.state == Phase::Completed)
-            .count();
-        let head = format!(
-            "团队协作   ·   {}   {done}/{}",
-            runs::phase(run.state),
-            run.steps.len()
-        );
+            .enumerate()
+            .filter(|(i, _)| team.current_work(*i));
+        let total = tasks.clone().count();
+        if total > 0 {
+            let done = tasks
+                .filter(|(i, _)| run.steps[*i].state == Phase::Completed)
+                .count();
+            head.push_str(&format!("   任务 {done}/{total}"));
+        }
         let mut bar = row()
+            .flex_wrap()
             .gap_1()
             .child(btn(
                 "team-toggle",
@@ -207,6 +211,15 @@ impl Desk {
                 |s, _, _| s.collaboration.expanded = !s.collaboration.expanded,
             ))
             .child(gap());
+        let rid = run.id.clone();
+        bar = bar.child(btn(
+            "team-board",
+            "目标看板",
+            None,
+            false,
+            cx,
+            move |s, w, cx| s.open_goal_board(&rid, w, cx),
+        ));
         if !run.state.finished() {
             let paused = run.paused;
             let rid = run.id.clone();
@@ -238,7 +251,7 @@ impl Desk {
                 move |s, _, cx| s.team_action(&rid, Action::Cancel, cx),
             ));
         }
-        if run.state == Phase::Completed && run.steps.iter().any(|s| s.worktree.is_some()) {
+        if run.state == Phase::Completed && (0..run.steps.len()).any(|i| team.reviewable(run, i)) {
             bar = bar.child(self.review_toggle(&run.id, cx));
         }
         card = card
@@ -253,12 +266,29 @@ impl Desk {
                     .child(run.steps[0].spec.prompt.clone()),
             )
             .child(bar);
+        if let Some(audit) = team.last_audit() {
+            let status = if audit.goal_passed {
+                "独立验收通过"
+            } else if let Some(reason) = &team.rejection {
+                reason.as_str()
+            } else if run.state.finished() {
+                "验收未通过"
+            } else {
+                "初验未通过，已安排返工"
+            };
+            card =
+                card.child(label(format!("{status}   ·   {}", audit.reason)).text_color(rgb(INK)));
+        }
         if let Some(panel) = self.review_panel(&run.id, cx) {
             card = card.child(panel);
         }
         if !run.state.finished() {
             card = card.child(label(if run.paused {
                 "已暂停派发。中断项需单独重试。"
+            } else if team.verifying() {
+                "独立验收期间暂不接受补充要求。可在目标看板查看进度。"
+            } else if team.finalizing() && run.state.retryable() {
+                "汇总未完成。重试汇总会保留已完成的任务。"
             } else if team.finalizing() {
                 "正在汇总已完成的工作…"
             } else {
@@ -274,7 +304,13 @@ impl Desk {
             {
                 continue;
             }
-            let agent = duty.agent.clone();
+            let agent = if let Some(old) = duty.rework_of {
+                format!("#{i}  {}   ·   返工自 #{old}", duty.agent)
+            } else if duty.stage == Stage::Work && !team.current_work(i) {
+                format!("#{i}  {}   ·   已被返工替代", duty.agent)
+            } else {
+                format!("#{i}  {}", duty.agent)
+            };
             let mut line = row()
                 .gap_1()
                 .child(label(format!("{agent}   ·   {}", runs::phase(step.state))))
@@ -326,7 +362,47 @@ impl Desk {
             if duty.stage != Stage::Plan {
                 item = item.child(step.spec.prompt.clone());
             }
+            if duty.stage == Stage::Work {
+                let parents = step
+                    .spec
+                    .after
+                    .iter()
+                    .filter(|&&j| team.duties[j].stage == Stage::Work)
+                    .map(|&j| {
+                        let name = &team.duties[j].agent;
+                        if step.state == Phase::Blocked {
+                            format!("{name}（{}）", runs::phase(run.steps[j].state))
+                        } else {
+                            name.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if !parents.is_empty() {
+                    item = item.child(
+                        label(format!("前置任务   {}", parents.join("、")))
+                            .debug_selector(|| format!("team-dependencies-{i}")),
+                    );
+                }
+                if let Some(criteria) = &duty.acceptance {
+                    item = item.child(
+                        label(format!("验收条件   {criteria}"))
+                            .debug_selector(|| format!("team-acceptance-{i}")),
+                    );
+                }
+            }
             if let Some(task) = &step.task {
+                if expanded && duty.stage == Stage::Work && !task.outputs.is_empty() {
+                    item = item.child(label(format!(
+                        "检测到 {} 项文件变更   {}",
+                        task.outputs.len(),
+                        task.outputs
+                            .iter()
+                            .take(3)
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    )));
+                }
                 if let Some(member) = self.state.threads.iter().find(|t| t.id == task.session)
                     && member.root != self.state.root
                 {

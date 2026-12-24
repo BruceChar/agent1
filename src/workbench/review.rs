@@ -26,23 +26,25 @@ impl Workbench {
         let store = &inner.store;
         let run = store.run_report(rid)?;
         ensure!(run.state == Phase::Completed, "仅可审查已完成的团队任务");
-        let team = run.team.context("仅限团队任务")?;
+        let team = run.team.as_ref().context("仅限团队任务")?;
         let mut members = vec![];
         let mut seen = BTreeSet::new();
-        for (step, duty) in run.steps.into_iter().zip(team.duties) {
-            let Some(pid) = step.worktree else {
+        for (i, (step, duty)) in run.steps.iter().zip(&team.duties).enumerate().rev() {
+            if !team.reviewable(&run, i) {
                 continue;
-            };
+            }
+            let pid = step.worktree.as_deref().context("缺少工作树授权")?;
             ensure!(pid != run.project && duty.write, "工作树授权无效");
-            if seen.insert(pid.clone()) {
+            if seen.insert(pid) {
                 members.push(Member {
-                    agent: duty.agent,
-                    attempt: step.attempt,
-                    path: store.path(&pid)?,
-                    origin: store.origin(&pid)?,
+                    agent: duty.agent.clone(),
+                    attempt: step.attempt.clone(),
+                    path: store.path(pid)?,
+                    origin: store.origin(pid)?,
                 });
             }
         }
+        ensure!(!members.is_empty(), "没有可应用的已验收工作树");
         Ok((store.path(&run.project)?, run.project, members))
     }
 

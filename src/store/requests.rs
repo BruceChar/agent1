@@ -123,11 +123,14 @@ impl Store {
             Err(e) => ("failed", Some(format!("{e:#}"))),
         };
         tx.execute("UPDATE messages SET status='expired',can_allow=0 WHERE session=? AND kind='permission' AND status='pending'", [sid])?;
-        let changed = tx.execute(
-            "UPDATE task_requests SET state=?,error=? WHERE session=? AND state='running'",
+        let key: String = tx.query_row(
+            "UPDATE task_requests SET state=?,error=? WHERE session=? AND state='running' RETURNING id",
             params![state, reason, sid],
-        )?;
-        ensure!(changed == 1, "任务已结束或不存在");
+            |row| row.get(0),
+        ).optional()?.context("任务已结束或不存在")?;
+        if state == "completed" {
+            self.check_team_result(sid, &key)?;
+        }
         if let Some(text) = reason {
             let kind = if state == "failed" { "error" } else { "info" };
             tx.execute(

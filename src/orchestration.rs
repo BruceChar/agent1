@@ -42,6 +42,13 @@ impl Plan {
                     .is_none_or(|g| !g.trim().is_empty() && g.len() <= 1024),
                 "确认问题不能为空或超过 1 KiB"
             );
+        }
+        Self::validate_dependencies(&self.steps)
+    }
+
+    pub(crate) fn validate_dependencies(steps: &[StepSpec]) -> Result<()> {
+        let n = steps.len();
+        for step in steps {
             let mut seen = vec![false; n];
             for &parent in &step.after {
                 ensure!(parent < n && !seen[parent], "依赖指向不存在的步骤或重复");
@@ -50,7 +57,7 @@ impl Plan {
         }
         let mut visited = vec![false; n];
         for _ in 0..n {
-            for (i, step) in self.steps.iter().enumerate() {
+            for (i, step) in steps.iter().enumerate() {
                 if step.after.iter().all(|&j| visited[j]) {
                     visited[i] = true;
                 }
@@ -81,6 +88,7 @@ pub enum Phase {
     Waiting,
     Review,
     Completed,
+    Rejected,
     Failed,
     Interrupted,
     Paused,
@@ -96,7 +104,10 @@ impl Phase {
         matches!(self, Self::Failed | Self::Interrupted | Self::Cancelled)
     }
     pub fn finished(self) -> bool {
-        matches!(self, Self::Completed | Self::Cancelled | Self::Cancelling)
+        matches!(
+            self,
+            Self::Completed | Self::Rejected | Self::Cancelled | Self::Cancelling
+        )
     }
 }
 
@@ -147,6 +158,7 @@ pub struct Run {
 pub struct Summary {
     pub id: String,
     pub title: String,
+    pub is_team: bool,
 }
 
 impl Run {
@@ -179,6 +191,9 @@ impl Run {
             } else {
                 Phase::Cancelled
             }
+        } else if self.team.as_ref().is_some_and(|t| t.rejection.is_some()) {
+            self.paused = false;
+            Phase::Rejected
         } else if states.iter().all(|s| *s == Phase::Completed)
             && self.team.as_ref().is_none_or(|team| team.finalizing())
         {

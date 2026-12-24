@@ -425,9 +425,13 @@ impl Render for Desk {
             main = main.child(
                 div()
                     .id(SharedString::from(format!(
-                        "page-{:?}-{}",
+                        "page-{:?}-{}-{}",
                         self.view,
-                        self.form.is_some()
+                        self.form.is_some(),
+                        self.board
+                            .as_ref()
+                            .filter(|_| self.view == Page::Runs)
+                            .map_or("", runs::Board::selected)
                     )))
                     .flex_1()
                     .min_h_0()

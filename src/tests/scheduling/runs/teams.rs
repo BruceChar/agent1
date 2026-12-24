@@ -1,4 +1,6 @@
 use super::*;
+use anyhow::Context;
+use tokio::sync::Barrier;
 
 #[tokio::test]
 async fn teams_need_a_goal_and_a_known_project() {
@@ -17,8 +19,8 @@ async fn teams_need_a_goal_and_a_known_project() {
     assert!(host.threads(None).unwrap().is_empty());
 }
 
-struct Script;
-struct Worker(String, std::path::PathBuf, bool);
+struct Script(Arc<Barrier>);
+struct Worker(String, std::path::PathBuf, bool, Arc<Barrier>);
 #[async_trait]
 impl Adapter for Script {
     fn descriptor(&self) -> Descriptor {
@@ -32,6 +34,7 @@ impl Adapter for Script {
             opts.resume.unwrap_or_else(id),
             opts.cwd,
             ro,
+            self.0.clone(),
         )))
     }
 }
@@ -47,18 +50,63 @@ impl AgentSession for Worker {
         _: &mut mpsc::Receiver<Control>,
         emit: Emit<'_>,
     ) -> Result<Outcome> {
+        let proposal;
+        let large;
         let answer = if text.contains("[team:plan]") {
             if text.contains("invalid!") {
                 r#"{"tasks":[{"agent":"outside","prompt":"x","bin":"sh"}]}"#
+            } else if text.contains("custom-plan!") {
+                proposal = std::fs::read_to_string(self.1.join("plan.json"))?;
+                &proposal
             } else if text.contains("code!") {
                 r#"{"tasks":[{"agent":"dev","prompt":"write sample","write":true}]}"#
             } else {
                 r#"{"tasks":[{"agent":"A","prompt":"compare"},{"agent":"B","prompt":"verify"}]}"#
             }
+        } else if text.contains("[team:verify]") {
+            ensure!(self.2, "verifier must be read-only");
+            let input: Value = serde_json::from_str(text.lines().last().unwrap())?;
+            let prior = input["previous_audit"].is_object();
+            if prior && text.contains("readonly-repair!") {
+                let evidence = &input["evidence"][0];
+                ensure!(evidence["isolated_write"] == false);
+                ensure!(
+                    evidence["workspace_source"] == 1 && evidence["rework_of"] == 1,
+                    "worktree origin missing"
+                );
+            }
+            let reject = text.contains("reject!") || text.contains("repair!") && !prior;
+            let mut checks = input["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    json!({"step":e["step"],"passed":!(reject && (e["agent"]=="A" || e["agent"]=="dev")),
+                    "evidence":if reject && e["agent"]=="A" {"补充边界证据"} else {"核对完成"}})
+                })
+                .collect::<Vec<_>>();
+            if text.contains("invalid-audit!") && !self.1.join("ready").exists() {
+                checks.clear();
+            }
+            proposal =
+                json!({"goal_passed":!reject,"reason":"逐项复核","checks":checks}).to_string();
+            &proposal
         } else if text.contains("[team:final]") {
+            if text.contains("repair!") {
+                ensure!(text.contains("核对完成"), "missing independent verdict");
+            }
+            if text.contains("custom-plan!") {
+                ensure!(text.contains("验收证据") && text.contains("reviewed"));
+            }
+            if text.contains("empty-final!") && !self.1.join("ready").exists() {
+                return Ok(Outcome::Completed);
+            }
             "final report"
         } else if text.contains("[team:review]") {
-            if text.contains("code!") || text.contains("second opinion") {
+            if text.contains("custom-plan!") {
+                ensure!(text.contains("验收证据"), "missing review criteria");
+                r#"{"tasks":[]}"#
+            } else if text.contains("code!") || text.contains("second opinion") {
                 r#"{"tasks":[]}"#
             } else {
                 r#"{"tasks":[{"agent":"B","prompt":"check again"}]}"#
@@ -70,6 +118,35 @@ impl AgentSession for Worker {
                 "proof received"
             } else {
                 anyhow::bail!("undelivered mail")
+            }
+        } else if text.contains("custom-plan!") {
+            let input: Value = serde_json::from_str(text.lines().last().unwrap())?;
+            if input["rework_of"].is_number() {
+                ensure!(text.contains("补充边界证据"), "missing rejection reason");
+            }
+            if text.contains("parallel!") && input["agent"] != "B" {
+                // Neither parent can finish unless both have actually started.
+                tokio::time::timeout(Duration::from_secs(3), self.3.wait()).await?;
+            }
+            match input["agent"].as_str().unwrap() {
+                "A" if text.contains("empty-work!") && !text.contains("retry!") => "  ",
+                "A" if text.contains("bad-mail!") => {
+                    r#"{"answer":"cost","messages":[{"to":"unknown","kind":"ask","body":"x"}]}"#
+                }
+                "A" => {
+                    large = "资".repeat(3000);
+                    &large
+                }
+                "B" => {
+                    ensure!(input["acceptance"] == "验收证据", "missing criteria");
+                    let deps = input["dependencies"].as_array().context("missing inputs")?;
+                    ensure!(deps.len() == 2, "incomplete inputs");
+                    ensure!(deps[0]["agent"] == "A" && deps[0]["truncated"] == true);
+                    ensure!(deps[0]["answer"] == "资".repeat(8192 / 3));
+                    ensure!(deps[1]["agent"] == "C" && deps[1]["answer"] == "checked");
+                    "reviewed"
+                }
+                _ => "checked",
             }
         } else if text.contains("bad-mail!") && text.contains("compare") {
             r#"{"answer":"cost","messages":[{"to":"unknown","kind":"delegate","body":"off team"}]}"#
@@ -98,11 +175,15 @@ impl AgentSession for Worker {
 }
 
 fn script(dir: &TempDir) -> (Arc<Workbench>, String, Router) {
-    let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
-    let pid = store.project(dir.path()).unwrap();
-    let host = Workbench::new(store, vec![Arc::new(Script)]);
+    script_with_db(dir, Connection::open_in_memory().unwrap()).unwrap()
+}
+
+fn script_with_db(dir: &TempDir, db: Connection) -> Result<(Arc<Workbench>, String, Router)> {
+    let store = Store::new(db)?;
+    let pid = store.project(dir.path())?;
+    let host = Workbench::new(store, vec![Arc::new(Script(Arc::new(Barrier::new(2))))]);
     let app = local_app(&host, dir, &pid);
-    (host, pid, app)
+    Ok((host, pid, app))
 }
 
 async fn launch(app: &Router, pid: &str, goal: &str) -> Value {
@@ -126,15 +207,16 @@ async fn goal_to_plan_messages_reassignment_and_final_answer() {
     let report = launch(&app, &pid, "audit").await;
     assert_eq!(report["state"], "completed", "{report}");
     let steps = report["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 9);
+    assert_eq!(steps.len(), 10);
     assert_eq!(steps[1]["task"]["session"], steps[4]["task"]["session"]);
     assert_eq!(steps[2]["task"]["session"], steps[3]["task"]["session"]);
     assert_eq!(steps[2]["task"]["session"], steps[6]["task"]["session"]);
     assert_eq!(steps[4]["task"]["answer"], "proof received");
     assert_eq!(report["team"]["mail"][1]["kind"], "reply");
-    assert_eq!(steps[8]["task"]["session"], report["team"]["leader"]);
-    assert_eq!(steps[8]["task"]["answer"], "final report");
-    assert_eq!(host.threads(None).unwrap().len(), 3);
+    assert_eq!(report["team"]["duties"][8]["stage"], "verify");
+    assert_eq!(steps[9]["task"]["session"], report["team"]["leader"]);
+    assert_eq!(steps[9]["task"]["answer"], "final report");
+    assert_eq!(host.threads(None).unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -145,6 +227,262 @@ async fn invalid_coordinator_output_stops_without_side_effects() {
     assert_eq!(report["state"], "failed");
     assert!(report["steps"][0]["error"].is_string());
     assert_eq!(host.threads(None).unwrap().len(), 1);
+}
+
+fn review_plan(dir: &TempDir, gate: bool) -> Result<()> {
+    std::fs::write(
+        dir.path().join("plan.json"),
+        json!({"tasks":[
+            {"agent":"B","prompt":"review","after":["A","C"],"acceptance":"验收证据","write":gate},
+            {"agent":"C","prompt":"check"},
+            {"agent":"A","prompt":"collect"}
+        ]})
+        .to_string(),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn independent_audit_repairs_only_rejected_tasks_and_their_dependents() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (_, pid, app) = script(&dir);
+    review_plan(&dir, false)?;
+    let r = launch(&app, &pid, "custom-plan! repair!").await;
+    assert_eq!(r["state"], "completed", "{r}");
+    let audits = r["team"]["audits"].as_array().context("missing audit")?;
+    assert_eq!(audits.len(), 2);
+    assert_eq!(audits[0]["goal_passed"], false);
+    assert_eq!(audits[1]["goal_passed"], true);
+    let duties = &r["team"]["duties"];
+    assert_eq!(duties[6]["rework_of"], 1);
+    assert_eq!(duties[7]["rework_of"], 3);
+    assert_eq!(r["steps"][6]["after"], json!([5, 7, 2]));
+    assert!(r["steps"][8]["task"]["session"].is_string());
+    for i in [5, 8] {
+        assert_eq!(duties[i]["stage"], "verify");
+        for j in 0..i {
+            assert_ne!(
+                r["steps"][i]["task"]["session"],
+                r["steps"][j]["task"]["session"]
+            );
+        }
+    }
+    assert_eq!(r["steps"][9]["task"]["answer"], "final report");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_goal_cannot_finalize_or_apply_changes() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    review_plan(&dir, false)?;
+    let r = launch(&app, &pid, "custom-plan! reject!").await;
+    assert_eq!(r["state"], "rejected");
+    assert_eq!(
+        r["team"]["duties"].as_array().unwrap().last().unwrap()["stage"],
+        "verify"
+    );
+    let rid = r["id"].as_str().unwrap();
+    assert!(host.preview_team(rid, None).await.is_err());
+    assert!(
+        host.control_run(rid, crate::orchestration::Action::Resume)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_audit_is_retryable_without_repeating_the_workers() -> Result<()> {
+    use crate::orchestration::{Action, Phase};
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    review_plan(&dir, false)?;
+    let r = launch(&app, &pid, "custom-plan! invalid-audit!").await;
+    assert_eq!(r["state"], "failed");
+    let rid = r["id"].as_str().unwrap();
+    assert!(
+        host.control_run(
+            rid,
+            Action::Guide {
+                id: id(),
+                text: "change".into()
+            }
+        )
+        .is_err()
+    );
+    std::fs::write(dir.path().join("ready"), "")?;
+    host.control_run(
+        rid,
+        Action::Retry {
+            attempt: r["steps"][5]["attempt"].as_str().unwrap().into(),
+        },
+    )?;
+    let done = host.wait_run(rid, Duration::from_secs(5)).await?;
+    assert_eq!(done.state, Phase::Completed);
+    assert_eq!(done.steps[5].number, 2);
+    assert_ne!(
+        done.steps[5].task.as_ref().unwrap().session,
+        r["steps"][5]["task"]["session"]
+    );
+    assert!(done.steps[..5].iter().all(|s| s.number == 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn independent_parents_run_concurrently_before_review_and_summary() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (_, pid, app) = script(&dir);
+    review_plan(&dir, false)?;
+    let r = launch(&app, &pid, "custom-plan! parallel!").await;
+    assert_eq!(r["state"], "completed", "{r}");
+    assert_eq!(r["steps"][1]["task"]["answer"], "reviewed");
+    assert_eq!(r["steps"][6]["task"]["answer"], "final report");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dependent_review_waits_for_valid_results_then_uses_only_the_new_attempt() -> Result<()> {
+    use crate::orchestration::{Action, Phase};
+    let dir = TempDir::new()?;
+    let data = TempDir::new()?;
+    let reopen = || script_with_db(&dir, Connection::open(data.path().join("test.sqlite"))?);
+    review_plan(&dir, true)?;
+    for goal in ["custom-plan! bad-mail!", "custom-plan! empty-work!"] {
+        let (host, pid, app) = reopen()?;
+        let r = launch(&app, &pid, goal).await;
+        assert_eq!(r["steps"][3]["state"], "failed", "{r}");
+        assert_eq!(r["steps"][1]["state"], "blocked");
+        assert_eq!(r["steps"][1]["after"], json!([0, 3, 2]));
+        assert!(r["steps"][1]["task"].is_null());
+        assert_eq!(r["team"]["duties"][1]["acceptance"], "验收证据");
+        if goal.contains("bad-mail!") {
+            continue;
+        }
+        let rid = r["id"].as_str().unwrap();
+        host.control_run(
+            rid,
+            Action::Guide {
+                id: id(),
+                text: "retry!".into(),
+            },
+        )?;
+        host.control_run(
+            rid,
+            Action::Retry {
+                attempt: r["steps"][3]["attempt"].as_str().unwrap().into(),
+            },
+        )?;
+        let ready = host.wait_run(rid, Duration::from_secs(5)).await?;
+        assert_eq!(ready.steps[1].state, Phase::Review);
+        drop(app);
+        drop(host);
+        let (host, _, _) = reopen()?;
+        assert!(host.run_report(rid)?.paused);
+        let resumed = host.control_run(rid, Action::Resume)?;
+        assert_eq!(resumed.steps[1].state, Phase::Review);
+        for i in [2, 3] {
+            assert_eq!(
+                resumed.steps[i].task.as_ref().unwrap().request_id,
+                ready.steps[i].task.as_ref().unwrap().request_id
+            );
+        }
+        host.control_run(
+            rid,
+            Action::Resolve {
+                attempt: ready.steps[1].attempt.clone(),
+                decision: "只读".into(),
+            },
+        )?;
+        let done = host.wait_run(rid, Duration::from_secs(5)).await?;
+        assert_eq!(done.state, Phase::Completed, "{done:?}");
+        assert_eq!(done.steps[1].task.as_ref().unwrap().answer, "reviewed");
+        assert_eq!(done.steps[2].number, 1);
+        assert_eq!(done.steps[3].number, 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_independent_result_fails_even_while_a_peer_waits_for_approval() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    std::fs::write(
+        dir.path().join("plan.json"),
+        json!({"tasks":[
+            {"agent":"A","prompt":"collect"},
+            {"agent":"C","prompt":"check","write":true}
+        ]})
+        .to_string(),
+    )?;
+    let r = launch(&app, &pid, "custom-plan! empty-work!").await;
+    let rid = r["id"].as_str().unwrap();
+    let task = &r["steps"][1]["task"];
+    host.wait_request(
+        task["session"].as_str().unwrap(),
+        task["request_id"].as_str().unwrap(),
+        Duration::from_secs(5),
+    )
+    .await?;
+    let current = host.run_report(rid)?;
+    assert_eq!(current.steps[1].state, crate::orchestration::Phase::Failed);
+    assert_eq!(current.steps[2].state, crate::orchestration::Phase::Review);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_dependencies_and_criteria_reject_the_whole_wave() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    for (parents, acceptance) in [
+        (json!(["A"]), "ok"),
+        (json!(["B"]), "ok"),
+        (json!(["C", "C"]), "ok"),
+        (json!(["unknown"]), "ok"),
+        (json!([]), " "),
+        (json!([]), &"x".repeat(1025)),
+    ] {
+        std::fs::write(
+            dir.path().join("plan.json"),
+            json!({"tasks":[
+                {"agent":"A","prompt":"a","after":parents,"acceptance":acceptance},
+                {"agent":"B","prompt":"b","after":["A"]},
+                {"agent":"C","prompt":"c"}
+            ]})
+            .to_string(),
+        )?;
+        let r = launch(&app, &pid, "custom-plan!").await;
+        assert_eq!(r["state"], "failed", "{r}");
+        assert_eq!(r["steps"].as_array().unwrap().len(), 1);
+        assert!(r["steps"][0]["error"].is_string());
+    }
+    assert_eq!(host.threads(None)?.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_final_requires_retry_of_only_the_summary() -> Result<()> {
+    use crate::orchestration::{Action, Phase};
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    let r = launch(&app, &pid, "empty-final!").await;
+    assert_eq!(r["state"], "failed");
+    let last = r["steps"].as_array().unwrap().last().unwrap();
+    assert!(last["error"].is_string());
+    std::fs::write(dir.path().join("ready"), "")?;
+    let rid = r["id"].as_str().unwrap();
+    host.control_run(
+        rid,
+        Action::Retry {
+            attempt: last["attempt"].as_str().unwrap().into(),
+        },
+    )?;
+    let done = host.wait_run(rid, Duration::from_secs(5)).await?;
+    assert_eq!(done.state, Phase::Completed);
+    let (summary, prior) = done.steps.split_last().unwrap();
+    assert_eq!(summary.number, 2);
+    assert_eq!(summary.task.as_ref().unwrap().answer, "final report");
+    assert!(prior.iter().all(|s| s.number == 1));
+    Ok(())
 }
 
 #[tokio::test]
@@ -216,6 +554,33 @@ async fn writes_require_a_separate_grant_and_stay_in_the_worktree() -> Result<()
     assert_eq!(first.state, crate::orchestration::Phase::Completed);
     assert!(!root.join("review.txt").exists());
     assert!(!dir.path().join("worktrees").exists());
+    let repair = launch(&app, &project, "code! readonly-repair!").await;
+    let repair_id = repair["id"].as_str().unwrap();
+    let original = repair["steps"][1]["attempt"].as_str().unwrap();
+    host.allow_worktree(repair_id, original, dir.path()).await?;
+    let pending = host.wait_run(repair_id, Duration::from_secs(8)).await?;
+    assert_eq!(pending.state, crate::orchestration::Phase::Review);
+    assert_eq!(pending.steps.len(), 5);
+    assert!(pending.steps[4].worktree.is_none());
+    assert!(
+        host.allow_worktree(repair_id, original, dir.path())
+            .await
+            .is_err()
+    );
+    host.control_run(
+        repair_id,
+        crate::orchestration::Action::Resolve {
+            attempt: pending.steps[4].attempt.clone(),
+            decision: "只读继续".into(),
+        },
+    )?;
+    let closed = host.wait_run(repair_id, Duration::from_secs(5)).await?;
+    assert_eq!(
+        closed.state,
+        crate::orchestration::Phase::Completed,
+        "{closed:?}"
+    );
+    assert!(host.preview_team(repair_id, None).await.is_err());
     let r = launch(&app, &project, "code!").await;
     let rid = r["id"].as_str().unwrap();
     let grant = format!("runs/{rid}/worktree");
@@ -282,25 +647,32 @@ async fn writes_require_a_separate_grant_and_stay_in_the_worktree() -> Result<()
 }
 
 #[tokio::test]
-async fn unknown_recipient_fails_the_sender_only() {
+async fn unknown_recipient_fails_the_sender_only() -> Result<()> {
     let dir = TempDir::new().unwrap();
-    let (_, pid, app) = script(&dir);
+    let (host, pid, app) = script(&dir);
     let r = launch(&app, &pid, "bad-mail!").await;
     assert_eq!(r["steps"][1]["state"], "failed");
-    assert_eq!(r["steps"][2]["state"], "completed");
-    assert_eq!(r["team"]["mail"], json!([]));
+    // The sender can now fail before its independent peer has finished.
+    let task = &r["steps"][2]["task"];
+    host.wait_request(
+        task["session"].as_str().unwrap(),
+        task["request_id"].as_str().unwrap(),
+        Duration::from_secs(5),
+    )
+    .await?;
+    let report = host.run_report(r["id"].as_str().unwrap())?;
+    assert_eq!(
+        report.steps[2].state,
+        crate::orchestration::Phase::Completed
+    );
+    assert!(report.team.unwrap().mail.is_empty());
+    Ok(())
 }
 
 #[tokio::test]
 async fn pending_write_gate_and_user_notes_survive_restart() -> Result<()> {
     let dir = TempDir::new()?;
-    let reopen = || -> Result<_> {
-        let store = Store::new(Connection::open(dir.path().join("test.sqlite"))?)?;
-        let pid = store.project(dir.path())?;
-        let host = Workbench::new(store, vec![Arc::new(Script)]);
-        let app = local_app(&host, &dir, &pid);
-        Ok((host, pid, app))
-    };
+    let reopen = || script_with_db(&dir, Connection::open(dir.path().join("test.sqlite"))?);
     let before = {
         let (_, pid, app) = reopen()?;
         let r = launch(&app, &pid, "code! guidance!").await;

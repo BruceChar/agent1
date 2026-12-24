@@ -87,13 +87,15 @@ impl Store {
 
     pub(crate) fn recent_runs(&self, project: &str) -> Result<Vec<Summary>> {
         let mut stmt = self.0.prepare(
-            "SELECT id,substr(json_extract(plan,'$.steps[0].prompt'),1,60) FROM agent_runs
+            "SELECT id,substr(json_extract(plan,'$.steps[0].prompt'),1,60),
+             EXISTS(SELECT 1 FROM teams WHERE run=agent_runs.id) FROM agent_runs
             WHERE project=? ORDER BY rowid DESC LIMIT 100",
         )?;
         let rows = stmt.query_map([project], |r| {
             Ok(Summary {
                 id: r.get(0)?,
                 title: r.get(1)?,
+                is_team: r.get(2)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -180,7 +182,10 @@ impl Store {
                     ensure!(old.text == *text, "说明 ID 已用于其他内容");
                     return Ok(());
                 }
-                ensure!(!team.finalizing(), "正在汇总，请在完成后追问");
+                ensure!(
+                    !team.finalizing() && !team.verifying(),
+                    "正在验收或汇总，请在完成后追问"
+                );
                 ensure!(
                     team.notes.len() < 8 && !text.trim().is_empty() && text.len() <= 2048,
                     "最多追加 8 条说明，每条 2 KiB"

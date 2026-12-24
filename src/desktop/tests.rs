@@ -880,11 +880,24 @@ fn team_by_mouse(writable: bool) -> Result<()> {
             emit: Emit<'_>,
         ) -> Result<Outcome> {
             let answer = if text.contains("[team:plan]") {
-                r#"{"tasks":[{"agent":"A","prompt":"inspect","write":true}]}"#
+                if self.0 {
+                    r#"{"tasks":[{"agent":"A","prompt":"inspect","write":true}]}"#
+                } else {
+                    r#"{"tasks":[{"agent":"A","prompt":"inspect","write":true,"acceptance":"附证据"},{"agent":"B","prompt":"核对","after":["A"]}]}"#
+                }
             } else if text.contains("[team:review]") {
                 r#"{"tasks":[]}"#
+            } else if text.contains("[team:verify]") {
+                if self.0 {
+                    r#"{"goal_passed":true,"reason":"已复核","checks":[{"step":1,"passed":true,"evidence":"成员已报告修改"}]}"#
+                } else {
+                    r#"{"goal_passed":true,"reason":"已复核","checks":[{"step":1,"passed":true,"evidence":"核查记录"},{"step":2,"passed":true,"evidence":"复核记录"}]}"#
+                }
             } else if text.contains("[team:final]") {
                 "最终答复"
+            } else if text.contains("核对") {
+                assert!(text.contains("独立结果"));
+                "复核完成"
             } else {
                 emit(Event::Permission {
                     request: "req1".into(),
@@ -986,6 +999,15 @@ fn team_by_mouse(writable: bool) -> Result<()> {
             click(ui, "team-grant-1");
             await_button(ui, "team-approval-1-0-true");
         } else {
+            assert!(ui.debug_bounds("team-acceptance-1").is_some());
+            click(ui, "team-board");
+            ui.update(|_, app| assert_eq!(desk.read(app).view, Page::Runs));
+            assert!(ui.debug_bounds("goal-work-2").is_some());
+            click(ui, "goal-leader");
+            ui.update(|_, app| assert_eq!(desk.read(app).view, Page::Chat));
+            click(ui, "team-toggle");
+            assert!(ui.debug_bounds("team-dependencies-2").is_some());
+            click(ui, "team-toggle");
             click(ui, "team-readonly-1");
         }
         assert_eq!(wait().state, agent_one::orchestration::Phase::Waiting);
@@ -1018,6 +1040,33 @@ fn team_by_mouse(writable: bool) -> Result<()> {
             return;
         }
         assert!(ui.debug_bounds("team-changes").is_none());
+        click(ui, "team-board");
+        assert!(ui.debug_bounds("goal-verdict").is_some());
+        click(ui, "goal-copy-audit");
+        ui.update(|_, cx| {
+            let report = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert!(
+                report.contains("检查当前项目")
+                    && report.contains("核查记录")
+                    && report.contains("复核记录")
+            );
+        });
+        click(ui, "run-list");
+        ui.update(|_, app| assert_eq!(desk.read(app).board.as_ref().unwrap().selected(), ""));
+        click(ui, "recent-run-0");
+        ui.update(|_, app| {
+            let desk = desk.read(app);
+            assert_eq!(desk.view, Page::Runs);
+            assert_eq!(desk.board.as_ref().unwrap().selected(), done.id);
+        });
+        click(ui, "goal-open-1");
+        ui.update(|_, app| {
+            assert_eq!(
+                desk.read(app).selected_id().unwrap(),
+                done.steps[1].task.as_ref().unwrap().session
+            )
+        });
+        click(ui, "team-leader");
         click(ui, "team-toggle");
         click(ui, "team-open-1");
         click(ui, "team-leader");

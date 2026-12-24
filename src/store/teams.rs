@@ -91,6 +91,22 @@ impl Store {
         Ok(())
     }
 
+    // Record the validation verdict in the receipt transaction, before any downstream gate opens.
+    pub(super) fn check_team_result(&self, sid: &str, key: &str) -> Result<()> {
+        let binding: Option<(String, usize, String)> = self.0.query_row(
+            "SELECT a.id,a.step,t.body FROM run_attempts a JOIN teams t ON t.run=a.run WHERE a.request=?",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        if let Some((attempt, index, body)) = binding {
+            let team: Team = serde_json::from_str(&body)?;
+            if let Err(e) = team.check_result(index, &self.task(sid, key)?.answer) {
+                self.reject_output(&attempt, &format!("{e:#}"))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn reject_output(&self, attempt: &str, error: &str) -> Result<()> {
         ensure!(
             self.0.execute(

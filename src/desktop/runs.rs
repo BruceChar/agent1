@@ -1,6 +1,7 @@
 //! Native project board. No web service is needed to create, follow or resume a run.
 use super::*;
 use agent_one::orchestration::{Action, Phase, Plan, Run, Step, StepSpec, Summary};
+mod goals;
 
 pub(super) struct Board {
     project: String,
@@ -14,6 +15,9 @@ pub(super) struct Board {
 }
 
 impl Board {
+    pub(super) fn selected(&self) -> &str {
+        self.report.as_ref().map_or("", |r| &r.id)
+    }
     fn new(project: String, w: &mut Window, cx: &mut Context<Desk>) -> Self {
         Self {
             project,
@@ -73,6 +77,7 @@ pub(super) fn phase(p: Phase) -> &'static str {
         Phase::Waiting => "等待工具审批",
         Phase::Review => "等待确认",
         Phase::Completed => "已完成",
+        Phase::Rejected => "验收未通过",
         Phase::Failed => "执行失败",
         Phase::Interrupted => "已中断",
         Phase::Paused => "派发已暂停",
@@ -82,6 +87,19 @@ pub(super) fn phase(p: Phase) -> &'static str {
 }
 
 impl Desk {
+    pub(super) fn open_goal_board(&mut self, rid: &str, w: &mut Window, cx: &mut Context<Self>) {
+        match self.host.run_report(rid) {
+            Ok(run) if run.team.is_some() => {
+                if self.board.as_ref().is_none_or(|b| b.project != run.project) {
+                    self.board = Some(Board::new(run.project.clone(), w, cx));
+                }
+                self.go(Page::Runs);
+                self.update_board(Ok(run), w, cx);
+            }
+            Ok(_) => self.notice = "该记录不是团队目标".into(),
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
     pub(super) fn open_runs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let project = match self.host.add_project(&self.state.root) {
             Ok(p) => p,
@@ -156,6 +174,9 @@ impl Desk {
                     s.open_runs(w, cx)
                 },
             );
+            if let Some(team) = &run.team {
+                return self.goal_page(content, run, team, back, cx);
+            }
             return self.run_progress(
                 content.child(title.child(gap()).child(back)),
                 run,
@@ -248,16 +269,15 @@ impl Desk {
             page = page.child(
                 btn(
                     format!("recent-run-{i}"),
-                    r.title.clone(),
+                    if r.is_team {
+                        format!("目标   ·   {}", r.title)
+                    } else {
+                        r.title.clone()
+                    },
                     Some(I::ChevronRight),
                     false,
                     cx,
-                    move |s, w, cx| match s.host.run_report(&rid) {
-                        Ok(run) if run.team.is_some() => {
-                            s.open_member(&run.team.unwrap().leader, w, cx)
-                        }
-                        result => s.update_board(result, w, cx),
-                    },
+                    move |s, w, cx| s.update_board(s.host.run_report(&rid), w, cx),
                 )
                 .w_full()
                 .overflow_hidden(),
