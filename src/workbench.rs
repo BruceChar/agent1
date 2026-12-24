@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -49,6 +49,7 @@ pub struct Workbench {
 struct Inner {
     store: Store,
     running: HashMap<String, Active>,
+    pending_gates: HashSet<String>,
     idle: HashMap<String, Box<dyn AgentSession>>,
 }
 
@@ -60,6 +61,7 @@ impl Workbench {
             inner: Mutex::new(Inner {
                 store,
                 running: HashMap::new(),
+                pending_gates: HashSet::new(),
                 idle: HashMap::new(),
             }),
             revision: watch::channel(1).0,
@@ -186,9 +188,10 @@ impl Workbench {
     pub fn revision(&self) -> u64 {
         *self.revision.borrow()
     }
-    /// Includes turns suspended on an approval. Dispatch hands off under this same lock.
+    /// Tool approvals suspend a turn. A task gate can precede the first turn entirely.
     pub fn has_active_requests(&self) -> bool {
-        !self.inner.lock().unwrap().running.is_empty()
+        let inner = self.inner.lock().unwrap();
+        !inner.running.is_empty() || !inner.pending_gates.is_empty()
     }
     pub fn settings(&self) -> Result<Workspace> {
         self.inner.lock().unwrap().store.settings()

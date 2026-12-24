@@ -862,8 +862,12 @@ async fn pending_write_gate_and_user_notes_survive_restart() -> Result<()> {
     let dir = TempDir::new()?;
     let reopen = || script_with_db(&dir, Connection::open(dir.path().join("test.sqlite"))?);
     let before = {
-        let (_, pid, app) = reopen()?;
+        let (owner, pid, app) = reopen()?;
         let r = launch(&app, &pid, "code! guidance!").await;
+        assert!(
+            owner.has_active_requests(),
+            "the pending write gate needs the owner"
+        );
         let control = format!("runs/{}/control", r["id"].as_str().unwrap());
         let note = Some(json!({"action":"guide","id":id(),"text":"local input"}));
         for _ in 0..2 {
@@ -875,11 +879,13 @@ async fn pending_write_gate_and_user_notes_survive_restart() -> Result<()> {
     let rid = before["id"].as_str().unwrap();
     let pending = host.run_report(rid)?;
     assert!(pending.paused);
+    assert!(!host.has_active_requests());
     assert_eq!(pending.team.unwrap().notes.len(), 1);
     let attempt = before["steps"][1]["attempt"].as_str().unwrap();
     assert!(host.allow_worktree(rid, attempt, dir.path()).await.is_err());
     use crate::orchestration::{Action, Phase};
     host.control_run(rid, Action::Resume)?;
+    assert!(host.has_active_requests());
     host.control_run(
         rid,
         Action::Resolve {
@@ -889,6 +895,7 @@ async fn pending_write_gate_and_user_notes_survive_restart() -> Result<()> {
     )?;
     let done = host.wait_run(rid, Duration::from_secs(5)).await?;
     assert_eq!(done.state, Phase::Completed);
+    assert!(!host.has_active_requests());
     assert_eq!(
         done.steps[0].task.as_ref().unwrap().session,
         before["team"]["leader"]

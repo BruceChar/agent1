@@ -95,6 +95,7 @@ impl Workbench {
     pub(super) fn drive_run(self: &Arc<Self>, inner: &mut Inner, rid: &str) -> Result<Run> {
         let mut report = inner.store.run_report(rid)?;
         self.notify();
+        inner.pending_gates.remove(rid);
         if report.paused || report.state.finished() {
             return Ok(report);
         }
@@ -122,7 +123,11 @@ impl Workbench {
                 Err(e) => inner.store.fail_step(&step.attempt, &format!("{e:#}"))?,
             }
         }
-        inner.store.run_report(rid)
+        let report = inner.store.run_report(rid)?;
+        if report.state == Phase::Review {
+            inner.pending_gates.insert(rid.to_owned());
+        }
+        Ok(report)
     }
 
     fn dispatch_step(self: &Arc<Self>, inner: &mut Inner, run: &Run, step: &Step) -> Result<()> {
