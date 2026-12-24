@@ -99,7 +99,7 @@ impl Rpc {
         Ok(())
     }
 
-    async fn read(&mut self) -> Result<Value> {
+    pub(crate) async fn read(&mut self) -> Result<Value> {
         let line = self.output.next().await.context("Agent 进程已退出")??;
         let msg: Value = serde_json::from_str(&line).context("Agent 返回无效的 JSON")?;
         anyhow::ensure!(msg.is_object(), "Agent 消息不是 JSON 对象");

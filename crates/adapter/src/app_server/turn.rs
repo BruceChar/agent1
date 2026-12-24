@@ -19,6 +19,25 @@ pub(crate) struct Delta {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolProgress {
+    pub item_id: String,
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PatchUpdate {
+    pub item_id: String,
+    pub changes: Vec<FileChange>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FileChange {
+    pub path: String,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Step {
     pub step: String,
     pub status: String,
@@ -47,6 +66,10 @@ pub(crate) enum Notification {
     Text { params: Delta },
     #[serde(rename = "item/commandExecution/outputDelta")]
     Output { params: Delta },
+    #[serde(rename = "item/mcpToolCall/progress")]
+    ToolProgress { params: ToolProgress },
+    #[serde(rename = "item/fileChange/patchUpdated")]
+    PatchUpdate { params: PatchUpdate },
     #[serde(rename = "item/plan/delta")]
     PlanDelta { params: Delta },
     #[serde(rename = "item/started")]
