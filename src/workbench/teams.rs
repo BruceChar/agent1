@@ -158,7 +158,7 @@ impl Workbench {
         if spaces.exists() {
             ensure!(spaces.canonicalize()? == spaces, "工作树目录已被替换");
         }
-        let project = if let Some(pid) = existing {
+        let (project, origin) = if let Some(pid) = existing {
             let path = self.project_path(&pid)?;
             ensure!(
                 path.parent() == Some(spaces.as_path())
@@ -167,16 +167,21 @@ impl Workbench {
                 "该成员的工作树已不存在或路径已变化"
             );
             crate::git::verify_worktree_root(&path).await?;
-            pid
+            (pid, None)
         } else {
             let branch = format!("codex/team-{attempt}");
-            self.create_worktree(&root, data, &branch).await?.0
+            let origin = crate::git::review::Origin::capture(&root, &branch).await?;
+            let pid = self.create_worktree(&root, data, &branch).await?.0;
+            origin.check_member(&self.project_path(&pid)?).await?;
+            (pid, Some(origin))
         };
         let mut inner = self.inner.lock().unwrap();
         let latest = inner.store.run_report(rid)?;
         grantable(&latest, attempt)?;
         ensure!(project != latest.project, "工作树与原项目相同");
-        inner.store.grant_space(attempt, &project)?;
+        inner
+            .store
+            .grant_space(attempt, &project, origin.as_ref())?;
         self.drive_run(&mut inner, rid)
     }
 }

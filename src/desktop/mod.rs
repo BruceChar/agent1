@@ -10,6 +10,7 @@ mod forms;
 mod inference;
 mod manager;
 mod queue;
+mod review;
 mod runs;
 mod shell;
 mod teams;
@@ -159,7 +160,10 @@ fn btn(
 ) -> Stateful<Div> {
     let text = caption.into();
     let id = id.into();
-    let hover = if matches!(id.as_str(), "send" | "stop" | "submit" | "add") {
+    let hover = if matches!(
+        id.as_str(),
+        "send" | "stop" | "submit" | "add" | "review-apply"
+    ) {
         0x404047
     } else {
         SELECT

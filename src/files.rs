@@ -16,7 +16,7 @@ pub struct Entry {
     pub bytes: u64,
 }
 pub type Snapshot = BTreeMap<String, (u64, Option<SystemTime>)>;
-fn allowed(name: &str) -> bool {
+pub(crate) fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     !n.starts_with('.')
         && !matches!(
@@ -35,7 +35,7 @@ fn allowed(name: &str) -> bool {
             .any(|end| n.ends_with(end))
         && !n.contains([':', '\\', '\r', '\n'])
 }
-fn link(m: &fs::Metadata) -> bool {
+pub(crate) fn link(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

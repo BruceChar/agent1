@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod dispatch;
+mod review;
 mod runs;
 mod teams;
 
@@ -39,6 +40,7 @@ struct Input {
 }
 
 pub struct Workbench {
+    reviews: tokio::sync::Mutex<review::Cache>,
     adapters: Vec<Arc<dyn Adapter>>,
     inner: Mutex<Inner>,
     revision: watch::Sender<u64>,
@@ -53,6 +55,7 @@ struct Inner {
 impl Workbench {
     pub fn new(store: Store, adapters: Vec<Arc<dyn Adapter>>) -> Arc<Self> {
         Arc::new(Self {
+            reviews: Default::default(),
             adapters,
             inner: Mutex::new(Inner {
                 store,

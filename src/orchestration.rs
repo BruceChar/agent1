@@ -107,6 +107,8 @@ pub struct Step {
     pub attempt: String,
     pub number: usize,
     pub decision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub task: Option<Task>,
     pub error: Option<String>,
     pub state: Phase,

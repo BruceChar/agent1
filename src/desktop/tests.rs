@@ -828,12 +828,21 @@ fn fan_in_by_mouse_and_open_worker_conversation() -> Result<()> {
 
 #[test]
 fn one_goal_runs_in_the_main_conversation() -> Result<()> {
+    team_by_mouse(false)
+}
+
+#[test]
+fn worktree_review_select_apply_and_undo_by_mouse() -> Result<()> {
+    team_by_mouse(true)
+}
+
+fn team_by_mouse(writable: bool) -> Result<()> {
     use agent_adapter::{
         Adapter, AgentSession, Control, Descriptor, Emit, Event, OpenSession, Outcome,
     };
     use async_trait::async_trait;
     use std::{sync::Arc, time::Duration};
-    struct Local;
+    struct Local(bool);
     #[async_trait]
     impl Adapter for Local {
         fn descriptor(&self) -> Descriptor {
@@ -847,9 +856,16 @@ fn one_goal_runs_in_the_main_conversation() -> Result<()> {
         async fn open(&self, _: OpenSession) -> Result<Box<dyn AgentSession>> {
             anyhow::bail!("unexpected write")
         }
-        async fn open_configured(&self, _: OpenSession, ro: bool) -> Result<Box<dyn AgentSession>> {
-            assert!(ro);
-            Ok(Box::new(Local))
+        async fn open_configured(
+            &self,
+            input: OpenSession,
+            ro: bool,
+        ) -> Result<Box<dyn AgentSession>> {
+            if !ro {
+                assert!(self.0);
+                std::fs::write(input.cwd.join("feature.txt"), "change\n")?;
+            }
+            Ok(Box::new(Local(self.0)))
         }
     }
     #[async_trait]
@@ -890,19 +906,50 @@ fn one_goal_runs_in_the_main_conversation() -> Result<()> {
         }
     }
     let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()?;
     let _guard = rt.enter();
     let temp = tempfile::tempdir()?;
+    let data = tempfile::tempdir()?;
+    if writable {
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "core.autocrlf", "true"],
+            vec![
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(temp.path())
+                    .args(args)
+                    .output()?
+                    .status
+                    .success()
+            );
+        }
+    }
     let host = Workbench::new(
         Store::new(Connection::open_in_memory()?)?,
-        vec![Arc::new(Local)],
+        vec![Arc::new(Local(writable))],
     );
     let project = host.add_project(temp.path())?;
     let sid = host.create_native(&project, &Profile::default())?;
     with_session(&temp, host.clone(), sid, |ui, desk| {
         ui.update(|w, app| {
             desk.update(app, |s, cx| {
+                s.dir = data.path().to_owned();
                 s.composer
                     .update(cx, |field, cx| field.set_value("/team 检查当前项目", w, cx));
                 cx.notify();
@@ -924,7 +971,23 @@ fn one_goal_runs_in_the_main_conversation() -> Result<()> {
         };
         refresh(ui);
         assert!(ui.debug_bounds("team-grant-1").is_some());
-        click(ui, "team-readonly-1");
+        let await_button = |ui: &mut gpui::VisualTestContext, name: &'static str| {
+            let start = std::time::Instant::now();
+            while ui.update(|_, app| desk.read(app).collaboration.review.busy())
+                || ui.debug_bounds(name).is_none()
+            {
+                assert!(start.elapsed() < Duration::from_secs(20), "missing {name}");
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(25)).await });
+                ui.run_until_parked();
+                refresh(ui);
+            }
+        };
+        if writable {
+            click(ui, "team-grant-1");
+            await_button(ui, "team-approval-1-0-true");
+        } else {
+            click(ui, "team-readonly-1");
+        }
         assert_eq!(wait().state, agent_one::orchestration::Phase::Waiting);
         refresh(ui);
         click(ui, "team-approval-1-0-true");
@@ -935,6 +998,26 @@ fn one_goal_runs_in_the_main_conversation() -> Result<()> {
             let s = desk.read(app);
             assert_eq!(s.groups(app).iter().map(|g| g.1.len()).sum::<usize>(), 2);
         });
+        if writable {
+            let file = temp.path().join("feature.txt");
+            assert!(!file.exists());
+            click(ui, "team-changes");
+            await_button(ui, "review-apply");
+            click(ui, "review-file-0");
+            await_button(ui, "review-file-0");
+            ui.update(|_, app| assert!(!desk.read(app).collaboration.review.can_apply()));
+            click(ui, "review-file-0");
+            await_button(ui, "review-apply");
+            assert!(!file.exists());
+            click(ui, "review-apply");
+            await_button(ui, "review-undo");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "change\n");
+            click(ui, "review-undo");
+            await_button(ui, "review-reload");
+            assert!(!file.exists());
+            return;
+        }
+        assert!(ui.debug_bounds("team-changes").is_none());
         click(ui, "team-toggle");
         click(ui, "team-open-1");
         click(ui, "team-leader");

@@ -61,3 +61,46 @@ pub(super) async fn wait(
     let duration = std::time::Duration::from_millis(q.timeout_ms.unwrap_or(15_000));
     Ok(Json(app.host.wait_run(&id, duration).await?))
 }
+
+use crate::git::review::{Preview, Receipt, Selection};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Filter {
+    include: Option<Vec<Selection>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Confirm {
+    preview: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Undo {
+    receipt: String,
+}
+
+pub(super) async fn preview(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(filter): Json<Filter>,
+) -> Result<Json<Preview>, ApiError> {
+    Ok(Json(app.host.preview_team(&id, filter.include).await?))
+}
+pub(super) async fn apply(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(action): Json<Confirm>,
+) -> Result<Json<Receipt>, ApiError> {
+    Ok(Json(app.host.apply_team(&id, &action.preview).await?))
+}
+pub(super) async fn undo(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(action): Json<Undo>,
+) -> Result<Json<()>, ApiError> {
+    app.host.undo_team(&id, &action.receipt).await?;
+    Ok(Json(()))
+}

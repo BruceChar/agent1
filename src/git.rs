@@ -4,6 +4,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
+pub mod review;
+
 #[derive(Serialize)]
 pub struct Changes {
     pub branch: String,
@@ -17,6 +19,11 @@ pub struct Change {
 }
 
 async fn git(root: &Path, args: &[&str], no_index: bool) -> Result<String> {
+    let out = execute(root, args, no_index).await?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+async fn execute(root: &Path, args: &[&str], allow_difference: bool) -> Result<Vec<u8>> {
     let mut command = Command::new("git");
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -29,6 +36,10 @@ async fn git(root: &Path, args: &[&str], no_index: bool) -> Result<String> {
             "--literal-pathspecs",
         ])
         .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -51,14 +62,26 @@ async fn git(root: &Path, args: &[&str], no_index: bool) -> Result<String> {
     .await
     .context("Git 操作超时或输出过大")??;
     ensure!(out.len() <= 2_000_000, "Git 输出超过 2 MB，请在本地查看");
-    if !(status.success() || no_index && status.code() == Some(1)) {
+    if !(status.success() || allow_difference && status.code() == Some(1)) {
         bail!("{}", String::from_utf8_lossy(&err).trim());
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(out)
 }
 
 pub async fn changes(root: &Path) -> Result<Changes> {
     let prefix = git(root, &["rev-parse", "--show-prefix"], false).await?;
+    let files = changed_files(root, prefix.trim_end_matches('\n')).await?;
+    let branch = match git(root, &["symbolic-ref", "--short", "HEAD"], false).await {
+        Ok(name) => name,
+        Err(_) => git(root, &["rev-parse", "--short", "HEAD"], false).await?,
+    };
+    Ok(Changes {
+        branch: branch.trim().into(),
+        files,
+    })
+}
+
+async fn changed_files(root: &Path, prefix: &str) -> Result<Vec<Change>> {
     let status = git(
         root,
         &[
@@ -73,24 +96,17 @@ pub async fn changes(root: &Path) -> Result<Changes> {
         false,
     )
     .await?;
-    let branch = match git(root, &["symbolic-ref", "--short", "HEAD"], false).await {
-        Ok(name) => name,
-        Err(_) => git(root, &["rev-parse", "--short", "HEAD"], false).await?,
-    };
     let files = status
         .split_terminator('\0')
         .filter_map(|s| {
-            let path = s.get(3..)?.strip_prefix(prefix.trim_end_matches('\n'))?;
+            let path = s.get(3..)?.strip_prefix(prefix)?;
             Some(Change {
                 path: path.into(),
                 status: s[..2].trim().into(),
             })
         })
         .collect();
-    Ok(Changes {
-        branch: branch.trim().into(),
-        files,
-    })
+    Ok(files)
 }
 
 pub async fn diff(root: &Path, path: &str) -> Result<String> {

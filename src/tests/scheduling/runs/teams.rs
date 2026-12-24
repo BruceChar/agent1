@@ -248,6 +248,36 @@ async fn writes_require_a_separate_grant_and_stay_in_the_worktree() -> Result<()
             .root
             .starts_with(dir.path().join("worktrees").canonicalize()?)
     );
+    let preview = format!("runs/{rid}/preview");
+    let apply = format!("runs/{rid}/apply");
+    let undo = format!("runs/{rid}/undo");
+    call(
+        &app,
+        &preview,
+        Some(json!({"include":[{"attempt":"unknown","path":"../x"}]})),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let review = call(&app, &preview, Some(json!({})), StatusCode::OK).await;
+    assert!(review["diff"].as_str().unwrap().contains("+isolated"));
+    assert!(!root.join("review.txt").exists());
+    let grant = Some(json!({"preview":review["id"]}));
+    std::fs::write(thread.root.join("review.txt"), "changed after preview")?;
+    call(&app, &apply, grant, StatusCode::BAD_REQUEST).await;
+    assert!(!root.join("review.txt").exists());
+    let reviewed = call(&app, &preview, Some(json!({})), StatusCode::OK).await;
+    let grant = Some(json!({"preview":reviewed["id"]}));
+    let receipt = call(&app, &apply, grant.clone(), StatusCode::OK).await;
+    call(&app, &apply, grant, StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("review.txt"))?,
+        "changed after preview"
+    );
+    let reverse = Some(json!({"receipt":receipt["id"]}));
+    call(&app, &undo, reverse.clone(), StatusCode::OK).await;
+    call(&app, &undo, reverse, StatusCode::BAD_REQUEST).await;
+    assert!(!root.join("review.txt").exists());
+    assert!(thread.root.join("review.txt").exists());
     Ok(())
 }
 

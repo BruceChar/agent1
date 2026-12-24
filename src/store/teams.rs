@@ -21,6 +21,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS team_spaces(
                 attempt TEXT PRIMARY KEY REFERENCES run_attempts(id),project TEXT NOT NULL REFERENCES projects(id)
             );
+            CREATE TABLE IF NOT EXISTS team_origins(
+                project TEXT PRIMARY KEY REFERENCES projects(id), origin TEXT NOT NULL
+            );
         ")?;
         Ok(())
     }
@@ -99,8 +102,32 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn grant_space(&mut self, attempt: &str, project: &str) -> Result<()> {
+    pub(crate) fn origin(&self, project: &str) -> Result<crate::git::review::Origin> {
+        let raw: String = self
+            .0
+            .query_row(
+                "SELECT origin FROM team_origins WHERE project=?",
+                [project],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context("早期工作树没有授权基准，请在成员会话中手动检查")?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub(crate) fn grant_space(
+        &mut self,
+        attempt: &str,
+        project: &str,
+        origin: Option<&crate::git::review::Origin>,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
+        if let Some(origin) = origin {
+            tx.execute(
+                "INSERT INTO team_origins VALUES(?,?)",
+                params![project, serde_json::to_string(origin)?],
+            )?;
+        }
         tx.execute(
             "INSERT INTO team_spaces VALUES(?,?)",
             params![attempt, project],

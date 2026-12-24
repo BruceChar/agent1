@@ -7,6 +7,7 @@ use agent_one::{
 
 #[derive(Default)]
 pub(super) struct Inline {
+    pub(super) review: review::Panel,
     report: Option<Run>,
     expanded: bool,
     provisioning: Option<String>,
@@ -16,6 +17,7 @@ impl Inline {
     pub(super) fn sync(&mut self, report: Option<Run>) {
         if self.report.as_ref().map(|r| &r.id) != report.as_ref().map(|r| &r.id) {
             self.expanded = false;
+            self.review.switch_run();
         }
         self.report = report;
     }
@@ -236,6 +238,9 @@ impl Desk {
                 move |s, _, cx| s.team_action(&rid, Action::Cancel, cx),
             ));
         }
+        if run.state == Phase::Completed && run.steps.iter().any(|s| s.worktree.is_some()) {
+            bar = bar.child(self.review_toggle(&run.id, cx));
+        }
         card = card
             .child(
                 div()
@@ -248,6 +253,9 @@ impl Desk {
                     .child(run.steps[0].spec.prompt.clone()),
             )
             .child(bar);
+        if let Some(panel) = self.review_panel(&run.id, cx) {
+            card = card.child(panel);
+        }
         if !run.state.finished() {
             card = card.child(label(if run.paused {
                 "已暂停派发。中断项需单独重试。"

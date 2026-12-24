@@ -112,7 +112,8 @@ impl Store {
         plan.validate()?;
         let mut stmt = self.0.prepare(
             "
-            SELECT a.step,a.id,a.number,a.decision,a.error,t.session,t.id FROM run_attempts a
+            SELECT a.step,a.id,a.number,a.decision,a.error,t.session,t.id,w.project FROM run_attempts a
+            LEFT JOIN team_spaces w ON w.attempt=a.id
             LEFT JOIN task_requests t ON t.id=a.request WHERE a.run=? AND
             a.number=(SELECT max(number) FROM run_attempts WHERE run=a.run AND step=a.step)
             ORDER BY a.step",
@@ -132,6 +133,7 @@ impl Store {
                 attempt: row.get(1)?,
                 number: row.get(2)?,
                 decision: row.get(3)?,
+                worktree: row.get(7)?,
                 error: row.get(4)?,
                 task,
                 state: Phase::Blocked,
