@@ -77,6 +77,11 @@ impl Desk {
             self.notice = issue.hint().into();
         } else if !self.model().configured() {
             self.edit(Page::Model, None, w, cx);
+        } else if let Some(result) = self.team_input(&text, cx) {
+            match result {
+                Ok(()) => self.clear(w, cx),
+                Err(e) => self.notice = format!("{e:#}"),
+            }
         } else if let Err(e) = agent_one::directives::Directives::parse(&self.state, &text) {
             self.notice = e.to_string();
         } else if let Err(e) = files::prepare_picked(
@@ -142,23 +147,33 @@ impl Desk {
                 .py(px(26.))
                 .gap(px(32.));
             let thread = &self.state.threads[i];
+            let leader = self.collaboration.leader(&thread.id);
+            if let Some(card) = self.team_card(&thread.id, cx) {
+                log = log.child(card);
+            }
             for (idx, t) in thread.turns.iter().enumerate() {
+                if leader && self.collaboration.internal(&t.id) {
+                    continue;
+                }
+                let summary = leader && self.collaboration.is_final(&t.id);
                 let msg = col()
                     .w_full()
                     .flex_none()
                     .gap(px(13.))
                     .text_size(px(15.))
                     .line_height(px(25.))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .max_w(relative(0.82))
-                            .bg(rgb(0xeaf3fc))
-                            .rounded(px(19.))
-                            .px(px(16.))
-                            .py(px(9.))
-                            .child(t.question.clone()),
-                    )
+                    .when(!summary, |d| {
+                        d.child(
+                            div()
+                                .ml_auto()
+                                .max_w(relative(0.82))
+                                .bg(rgb(0xeaf3fc))
+                                .rounded(px(19.))
+                                .px(px(16.))
+                                .py(px(9.))
+                                .child(t.question.clone()),
+                        )
+                    })
                     .when(!t.references.is_empty(), |d| {
                         d.child(label(format!("引用 · {}", t.references.join("、"))).ml_auto())
                     })

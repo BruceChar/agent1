@@ -41,6 +41,15 @@ impl Store {
     }
 
     pub(crate) fn insert_run(&mut self, plan: &Plan, model: &Model) -> Result<()> {
+        self.create_plan(plan, model, None)
+    }
+
+    pub(crate) fn create_plan(
+        &mut self,
+        plan: &Plan,
+        model: &Model,
+        team: Option<&crate::team::Team>,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(
             "INSERT INTO agent_runs(id,project,plan,model) VALUES(?,?,?,?)",
@@ -51,6 +60,12 @@ impl Store {
                 serde_json::to_string(model)?
             ],
         )?;
+        if let Some(t) = team {
+            tx.execute(
+                "INSERT INTO teams(run,leader,body) VALUES(?,?,?)",
+                params![plan.id, t.leader, serde_json::to_string(t)?],
+            )?;
+        }
         for i in 0..plan.steps.len() {
             tx.execute(
                 "INSERT INTO run_attempts(id,run,step,number) VALUES(?,?,?,1)",
@@ -123,6 +138,7 @@ impl Store {
             });
         }
         let mut report = Run {
+            team: self.load_team(rid)?,
             id: plan.id,
             project: plan.project,
             parallel: plan.parallel,
@@ -155,6 +171,27 @@ impl Store {
                 .context("步骤已变更，请刷新")
         };
         match action {
+            Action::Guide { id, text } => {
+                crate::scheduler::validate_id(id)?;
+                let mut team = run.team.clone().context("仅团队任务可以追加说明")?;
+                if let Some(old) = team.notes.iter().find(|m| m.id == *id) {
+                    ensure!(old.text == *text, "说明 ID 已用于其他内容");
+                    return Ok(());
+                }
+                ensure!(!team.finalizing(), "正在汇总，请在完成后追问");
+                ensure!(
+                    team.notes.len() < 8 && !text.trim().is_empty() && text.len() <= 2048,
+                    "最多追加 8 条说明，每条 2 KiB"
+                );
+                team.notes.push(crate::team::Note {
+                    id: id.clone(),
+                    text: text.clone(),
+                });
+                self.0.execute(
+                    "UPDATE teams SET body=? WHERE run=?",
+                    params![serde_json::to_string(&team)?, run.id],
+                )?;
+            }
             Action::Pause | Action::Resume => {
                 self.0.execute(
                     "UPDATE agent_runs SET paused=? WHERE id=?",

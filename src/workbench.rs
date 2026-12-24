@@ -22,6 +22,7 @@ use crate::{
 
 mod dispatch;
 mod runs;
+mod teams;
 
 struct Active {
     key: String,
@@ -148,6 +149,7 @@ impl Workbench {
 
     pub fn archive(&self, sid: &str, archived: bool) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        inner.store.check_team_idle(sid)?;
         ensure!(!inner.running.contains_key(sid), "请先停止会话");
         ensure!(!inner.store.has_queue(sid)?, "请先处理排队任务");
         inner.store.archive(sid, archived)?;
@@ -207,6 +209,7 @@ impl Workbench {
     }
     pub fn set_inference(&self, sid: &str, choice: Inference) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        inner.store.check_team_idle(sid)?;
         ensure!(
             !inner.running.contains_key(sid) && !inner.store.has_queue(sid)?,
             "请在队列结束后调整模型或推理深度"

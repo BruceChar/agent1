@@ -131,6 +131,15 @@ pub async fn diff(root: &Path, path: &str) -> Result<String> {
     }
 }
 
+pub(crate) async fn verify_worktree_root(root: &Path) -> Result<()> {
+    let prefix = git(root, &["rev-parse", "--show-prefix"], false).await?;
+    ensure!(
+        prefix.trim_end_matches(['\n', '\r']).is_empty(),
+        "请打开 Git 仓库根目录后再授权，避免把项目以外的文件带入工作树"
+    );
+    Ok(())
+}
+
 pub async fn worktree(root: &Path, target: &Path, branch: &str) -> Result<()> {
     ensure!(
         !branch.is_empty() && branch.len() <= 100 && !branch.starts_with('-'),

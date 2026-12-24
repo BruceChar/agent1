@@ -91,6 +91,8 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route("/api/state", get(snapshot))
+        .route("/api/teams", post(runs::team))
+        .route("/api/runs/{id}/worktree", post(runs::worktree))
         .route("/api/runs", get(runs::recent).post(runs::launch))
         .route("/api/runs/{id}", get(runs::report))
         .route("/api/runs/{id}/wait", get(runs::wait))

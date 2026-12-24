@@ -65,7 +65,7 @@ impl Board {
     }
 }
 
-fn phase(p: Phase) -> &'static str {
+pub(super) fn phase(p: Phase) -> &'static str {
     match p {
         Phase::Blocked => "等待前置任务",
         Phase::Ready => "排队中",
@@ -252,7 +252,12 @@ impl Desk {
                     Some(I::ChevronRight),
                     false,
                     cx,
-                    move |s, w, cx| s.update_board(s.host.run_report(&rid), w, cx),
+                    move |s, w, cx| match s.host.run_report(&rid) {
+                        Ok(run) if run.team.is_some() => {
+                            s.open_member(&run.team.unwrap().leader, w, cx)
+                        }
+                        result => s.update_board(result, w, cx),
+                    },
                 )
                 .w_full()
                 .overflow_hidden(),

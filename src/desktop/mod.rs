@@ -12,6 +12,7 @@ mod manager;
 mod queue;
 mod runs;
 mod shell;
+mod teams;
 use conversation::Draft;
 use forms::Form;
 use shell::icon_button;
@@ -88,6 +89,7 @@ impl Drop for Active {
     }
 }
 struct Desk {
+    collaboration: teams::Inline,
     board: Option<runs::Board>,
     drafts: std::collections::HashMap<(PathBuf, Option<usize>), Draft>,
     picked: Vec<PathBuf>,
@@ -240,6 +242,7 @@ impl Desk {
         .detach();
         composer.update(cx, |s, cx| s.focus(w, cx));
         Self {
+            collaboration: Default::default(),
             board: None,
             drafts: Default::default(),
             picked: vec![],

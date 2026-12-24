@@ -1,4 +1,4 @@
-//! Local, project-scoped orchestration. Scheduling decisions do not invoke a model.
+//! Project-scoped scheduling shared by manual plans and bounded agent teams.
 use crate::scheduler::{State, Task, validate_id};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,7 @@ pub enum Action {
     Pause,
     Resume,
     Cancel,
+    Guide { id: String, text: String },
     Retry { attempt: String },
     Resolve { attempt: String, decision: String },
 }
@@ -130,6 +131,8 @@ impl Step {
 
 #[derive(Debug, Serialize)]
 pub struct Run {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<crate::team::Team>,
     pub id: String,
     pub project: String,
     pub parallel: usize,
@@ -174,7 +177,9 @@ impl Run {
             } else {
                 Phase::Cancelled
             }
-        } else if states.iter().all(|s| *s == Phase::Completed) {
+        } else if states.iter().all(|s| *s == Phase::Completed)
+            && self.team.as_ref().is_none_or(|team| team.finalizing())
+        {
             self.paused = false;
             Phase::Completed
         } else if has(Phase::Waiting) {

@@ -80,6 +80,7 @@ impl Workbench {
         if let Some(receipt) = inner.store.replay(&sid, &job.item, &job.text)? {
             return Ok(receipt);
         }
+        inner.store.check_team_idle(&sid)?;
         let busy = inner.running.contains_key(&sid);
         let receipt = Receipt::new(&sid, job.item.clone(), busy);
         let composed = job.picked.is_some();
@@ -179,6 +180,33 @@ impl Workbench {
         self.start(inner, sid.to_owned(), job, Admission::Queued)
     }
 
+    pub(super) fn start_planner(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        run: &crate::orchestration::Run,
+        team: &crate::team::Team,
+        refs: Vec<String>,
+        picked: Vec<PathBuf>,
+    ) -> Result<()> {
+        let step = &run.steps[0];
+        self.start(
+            inner,
+            team.leader.clone(),
+            Submission {
+                item: id(),
+                text: step.spec.prompt.clone(),
+                refs,
+                picked: Some(picked),
+            },
+            Admission::Team {
+                run: run.id.clone(),
+                attempt: step.attempt.clone(),
+                context: team.prompt(run, 0, false)?,
+                writable: false,
+            },
+        )
+    }
+
     pub(super) fn start_step(
         self: &Arc<Self>,
         inner: &mut Inner,
@@ -193,7 +221,7 @@ impl Workbench {
                 item: id(),
                 text,
                 refs: vec![],
-                picked: Some(vec![]),
+                picked: matches!(source, Admission::Run { .. }).then(Vec::new),
             },
             source,
         )
@@ -224,7 +252,9 @@ impl Workbench {
         } else {
             Default::default()
         };
-        let prompt = if picked.is_some() {
+        let prompt = if matches!(source, Admission::Team { .. }) {
+            ""
+        } else if picked.is_some() {
             &controls.prompt
         } else {
             &text
@@ -232,7 +262,9 @@ impl Workbench {
         let picked = picked.unwrap_or_default();
         let narrow = controls.read_only() && profile.as_ref().is_none_or(|p| p.model.writable);
         let (run, context) = match &source {
-            Admission::Run { run, context, .. } => (Some(run.clone()), context.as_str()),
+            Admission::Run { run, context, .. } | Admission::Team { run, context, .. } => {
+                (Some(run.clone()), context.as_str())
+            }
             _ => (None, ""),
         };
         let mut reusable = run.is_none();
@@ -248,6 +280,10 @@ impl Workbench {
         );
         let adapter: Arc<dyn Adapter> = if let Some(mut p) = profile {
             ensure!(p.model.adapter() == adapter, "会话配置与引擎不匹配");
+            if let Admission::Team { writable, .. } = &source {
+                ensure!(p.model.engine == Engine::Codex, "团队会话需要 Codex");
+                p.model.writable = *writable;
+            }
             if narrow {
                 ensure!(
                     p.model.engine != Engine::Acp,
@@ -288,7 +324,7 @@ impl Workbench {
             images: data.images,
             read_only,
         };
-        let text = if context.is_empty() {
+        let text = if context.is_empty() || matches!(source, Admission::Team { .. }) {
             text
         } else {
             format!("{text}{context}")

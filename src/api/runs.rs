@@ -3,6 +3,28 @@ use crate::orchestration::{Action, Plan, Run, Summary};
 
 type Report = Result<Json<Run>, ApiError>;
 
+pub(super) async fn team(State(app): State<App>, Json(goal): Json<crate::team::Goal>) -> Report {
+    Ok(Json(app.host.launch_team(goal)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Grant {
+    attempt: String,
+}
+
+pub(super) async fn worktree(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(grant): Json<Grant>,
+) -> Report {
+    Ok(Json(
+        app.host
+            .allow_worktree(&id, &grant.attempt, &app.data)
+            .await?,
+    ))
+}
+
 pub(super) async fn launch(State(app): State<App>, Json(plan): Json<Plan>) -> Report {
     Ok(Json(app.host.launch_run(plan)?))
 }

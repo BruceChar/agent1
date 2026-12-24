@@ -13,6 +13,12 @@ impl Desk {
     pub(super) fn sync_view(&mut self, selected: Option<String>) -> Result<()> {
         let revision = self.host.revision();
         let rows = self.host.threads(selected.as_deref())?;
+        let report = selected
+            .as_deref()
+            .map(|sid| self.host.team_for(sid))
+            .transpose()?
+            .flatten();
+        self.collaboration.sync(report);
         self.nav.projects = self.host.projects()?;
         let mut index = std::collections::HashMap::new();
         for (i, t) in self.state.threads.iter().enumerate() {
@@ -137,38 +143,55 @@ impl Desk {
                 item = item.child(div().text_size(px(13.)).child(display));
             }
             if pending {
-                let mut bar = row().gap_1();
-                for (allow, name) in [(false, "拒绝"), (true, "允许本次")] {
-                    if allow && e["can_allow"] != true {
-                        continue;
-                    }
-                    let request = e["id"].as_str().unwrap_or_default().to_owned();
-                    let sid = self.state.threads[i].id.clone();
-                    let key = t.id.clone();
-                    bar = bar.child(btn(
-                        format!("approval-{idx}-{n}-{allow}"),
-                        name,
-                        None,
-                        !allow,
-                        cx,
-                        move |s, _, _| {
-                            if let Err(e) = s.host.control_request(
-                                &sid,
-                                Some(&key),
-                                Control::Decide {
-                                    request: request.clone(),
-                                    allow,
-                                },
-                            ) {
-                                s.notice = e.to_string();
-                            }
-                        },
-                    ));
-                }
-                item = item.child(bar);
+                item = item.child(self.approval_controls(
+                    format!("approval-{idx}-{n}"),
+                    &self.state.threads[i].id,
+                    &t.id,
+                    e,
+                    cx,
+                ));
             }
             stack = stack.child(item);
         }
         stack
+    }
+
+    pub(super) fn approval_controls(
+        &self,
+        prefix: String,
+        sid: &str,
+        key: &str,
+        e: &serde_json::Value,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut bar = row().gap_1();
+        for (allow, name) in [(false, "拒绝"), (true, "允许本次")] {
+            if allow && e["can_allow"] != true {
+                continue;
+            }
+            let request = e["id"].as_str().unwrap_or_default().to_owned();
+            let sid = sid.to_owned();
+            let key = key.to_owned();
+            bar = bar.child(btn(
+                format!("{prefix}-{allow}"),
+                name,
+                None,
+                !allow,
+                cx,
+                move |s, _, _| {
+                    if let Err(e) = s.host.control_request(
+                        &sid,
+                        Some(&key),
+                        Control::Decide {
+                            request: request.clone(),
+                            allow,
+                        },
+                    ) {
+                        s.notice = e.to_string();
+                    }
+                },
+            ));
+        }
+        bar
     }
 }

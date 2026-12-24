@@ -10,7 +10,9 @@ impl Workbench {
         plan.validate()?;
         let mut inner = self.inner.lock().unwrap();
         if inner.store.run_exists(&plan)? {
-            return inner.store.run_report(&plan.id);
+            let report = inner.store.run_report(&plan.id)?;
+            ensure!(report.team.is_none(), "ID 已用于团队任务");
+            return Ok(report);
         }
         ensure!(inner.store.path(&plan.project)?.is_dir(), "项目目录不存在");
         let settings = inner.store.settings()?;
@@ -91,22 +93,31 @@ impl Workbench {
 
     // Completion, gate resolution and retry all enter through this same critical section.
     pub(super) fn drive_run(self: &Arc<Self>, inner: &mut Inner, rid: &str) -> Result<Run> {
-        let report = inner.store.run_report(rid)?;
+        let mut report = inner.store.run_report(rid)?;
         self.notify();
         if report.paused || report.state.finished() {
             return Ok(report);
         }
+        if report.team.is_some() && report.steps.iter().all(|s| s.state == Phase::Completed) {
+            self.advance_team(inner, &report)?;
+            report = inner.store.run_report(rid)?;
+        }
         let mut free = report
             .parallel
             .saturating_sub(report.steps.iter().filter(|s| s.state.active()).count());
-        for step in &report.steps {
+        for (index, step) in report.steps.iter().enumerate() {
             if free == 0 {
                 break;
             }
             if step.state != Phase::Ready {
                 continue;
             }
-            match self.dispatch_step(inner, &report, step) {
+            let result = if let Some(team) = &report.team {
+                self.dispatch_member(inner, &report, team, index)
+            } else {
+                self.dispatch_step(inner, &report, step)
+            };
+            match result {
                 Ok(()) => free -= 1,
                 Err(e) => inner.store.fail_step(&step.attempt, &format!("{e:#}"))?,
             }

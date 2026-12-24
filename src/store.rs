@@ -1,5 +1,6 @@
 mod requests;
 mod runs;
+mod teams;
 pub(crate) use requests::Admission;
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,7 @@ impl Store {
         let store = Self(db);
         store.init_requests()?;
         store.init_runs()?;
+        store.init_teams()?;
         Ok(store)
     }
 
@@ -420,7 +422,11 @@ impl Store {
     ) -> Result<Vec<Thread>> {
         let mut rows=self.0.prepare("SELECT s.id,s.title,p.path,s.archived,s.adapter,s.model,f.body,
             EXISTS(SELECT 1 FROM messages WHERE session=s.id AND kind='permission' AND status='pending'),coalesce(s.updated,0),
-            (SELECT count(*) FROM task_requests WHERE session=s.id AND state IN ('queued','paused'))
+            (SELECT count(*) FROM task_requests WHERE session=s.id AND state IN ('queued','paused')),
+            EXISTS(SELECT 1 FROM task_requests t JOIN run_attempts a ON a.request=t.id
+                JOIN teams g ON g.run=a.run WHERE t.session=s.id AND g.leader<>s.id)
+                AND NOT EXISTS(SELECT 1 FROM task_requests t LEFT JOIN run_attempts a ON a.request=t.id
+                    WHERE t.session=s.id AND a.request IS NULL)
             FROM sessions s JOIN projects p ON s.project=p.id LEFT JOIN session_profiles f ON f.session=s.id
             ORDER BY s.updated DESC,s.rowid DESC")?;
         let mut sessions = vec![];
@@ -451,6 +457,7 @@ impl Store {
                 vec![]
             };
             sessions.push(Thread {
+                team_member: r.get(10)?,
                 queued: r.get(9)?,
                 pending: if selected == Some(id.as_str()) {
                     self.queue(&id)?

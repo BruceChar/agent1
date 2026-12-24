@@ -4,6 +4,8 @@
 
 ## 直接使用
 
+在主输入框键入 `/team 检查这个项目的性能瓶颈和测试盲点，列出优先级` 即可启动[自动协作](docs/teams.md)。主 Agent 先拆解目标，成员可以提问和交办，复核后在同一主会话给出最终报告。过程中可以补充要求、展开任务、审批或停止。默认只读，写入需单独批准 Git 工作树。
+
 在本分支可从侧栏打开[并行任务](docs/native-runs.md)。选好本地项目，点击“填入示例”再“开始任务”。两个只读 Codex 会话会分别梳理项目入口和测试风险。查看结果后，点击“确认继续”生成汇总。任务调度运行在 Agent One 的 Rust 进程内，无需安装 Orca。
 
 在 [Desktop 工作流](https://github.com/BruceChar/agent1/actions/workflows/desktop.yml) 中选择已通过的 main 构建，在 Artifacts 下下载对应系统的压缩包。Windows 解压后运行 `agent-one.exe`。macOS 解开外层和内层压缩包后打开 `Agent One.app`。Mac 应用包含 Intel 和 Apple Silicon 两种架构，仅本地签名，尚未通过 Apple 公证。

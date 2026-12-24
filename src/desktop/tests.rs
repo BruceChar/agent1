@@ -825,3 +825,131 @@ fn fan_in_by_mouse_and_open_worker_conversation() -> Result<()> {
         });
     })
 }
+
+#[test]
+fn one_goal_runs_in_the_main_conversation() -> Result<()> {
+    use agent_adapter::{
+        Adapter, AgentSession, Control, Descriptor, Emit, Event, OpenSession, Outcome,
+    };
+    use async_trait::async_trait;
+    use std::{sync::Arc, time::Duration};
+    struct Local;
+    #[async_trait]
+    impl Adapter for Local {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor {
+                id: "codex",
+                name: "Codex",
+                model_selection: true,
+                access: "none",
+            }
+        }
+        async fn open(&self, _: OpenSession) -> Result<Box<dyn AgentSession>> {
+            anyhow::bail!("unexpected write")
+        }
+        async fn open_configured(&self, _: OpenSession, ro: bool) -> Result<Box<dyn AgentSession>> {
+            assert!(ro);
+            Ok(Box::new(Local))
+        }
+    }
+    #[async_trait]
+    impl AgentSession for Local {
+        fn remote_id(&self) -> &str {
+            "local"
+        }
+        async fn prompt(
+            &mut self,
+            text: String,
+            rx: &mut tokio::sync::mpsc::Receiver<Control>,
+            emit: Emit<'_>,
+        ) -> Result<Outcome> {
+            let answer = if text.contains("[team:plan]") {
+                r#"{"tasks":[{"agent":"A","prompt":"inspect","write":true}]}"#
+            } else if text.contains("[team:review]") {
+                r#"{"tasks":[]}"#
+            } else if text.contains("[team:final]") {
+                "最终答复"
+            } else {
+                emit(Event::Permission {
+                    request: "req1".into(),
+                    title: "tool".into(),
+                    detail: "demo".into(),
+                    can_allow: true,
+                })?;
+                assert!(
+                    matches!(rx.recv().await, Some(Control::Decide{request,allow:true}) if request=="req1")
+                );
+                "独立结果"
+            };
+            emit(Event::Text {
+                item: "1".into(),
+                text: answer.into(),
+                replace: false,
+            })?;
+            Ok(Outcome::Completed)
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let _guard = rt.enter();
+    let temp = tempfile::tempdir()?;
+    let host = Workbench::new(
+        Store::new(Connection::open_in_memory()?)?,
+        vec![Arc::new(Local)],
+    );
+    let project = host.add_project(temp.path())?;
+    let sid = host.create_native(&project, &Profile::default())?;
+    with_session(&temp, host.clone(), sid, |ui, desk| {
+        ui.update(|w, app| {
+            desk.update(app, |s, cx| {
+                s.composer
+                    .update(cx, |field, cx| field.set_value("/team 检查当前项目", w, cx));
+                cx.notify();
+            })
+        });
+        click(ui, "send");
+        let runs = host.recent_runs(&project).unwrap();
+        assert_eq!(runs.len(), 1);
+        let wait = || {
+            rt.block_on(host.wait_run(&runs[0].id, Duration::from_secs(4)))
+                .unwrap()
+        };
+        assert_eq!(wait().state, agent_one::orchestration::Phase::Review);
+        let refresh = |ui: &mut gpui::VisualTestContext| {
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| s.refresh(cx));
+                w.draw(app).clear();
+            })
+        };
+        refresh(ui);
+        assert!(ui.debug_bounds("team-grant-1").is_some());
+        click(ui, "team-readonly-1");
+        assert_eq!(wait().state, agent_one::orchestration::Phase::Waiting);
+        refresh(ui);
+        click(ui, "team-approval-1-0-true");
+        let done = wait();
+        assert_eq!(done.state, agent_one::orchestration::Phase::Completed);
+        refresh(ui);
+        ui.update(|_, app| {
+            let s = desk.read(app);
+            assert_eq!(s.groups(app).iter().map(|g| g.1.len()).sum::<usize>(), 2);
+        });
+        click(ui, "team-toggle");
+        click(ui, "team-open-1");
+        click(ui, "team-leader");
+        ui.update(|_, app| {
+            let s = desk.read(app);
+            assert_eq!(s.view, Page::Chat);
+            assert_eq!(s.selected_id().unwrap(), done.team.unwrap().leader);
+            assert_eq!(
+                s.state.threads[s.current.unwrap()]
+                    .turns
+                    .last()
+                    .unwrap()
+                    .answer,
+                "最终答复"
+            );
+        });
+    })
+}

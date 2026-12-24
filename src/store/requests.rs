@@ -13,6 +13,12 @@ pub(crate) enum Admission {
         attempt: String,
         context: String,
     },
+    Team {
+        run: String,
+        attempt: String,
+        context: String,
+        writable: bool,
+    },
     Composed,
     Queued,
 }
@@ -99,7 +105,7 @@ impl Store {
             tx.execute("UPDATE task_requests SET state='queued',error=NULL WHERE session=? AND state='paused'",[sid])?;
         } else {
             tx.execute("INSERT INTO task_requests(id,session,state,composed,queued) VALUES(?,?,'running',?,0)",params![key,sid,matches!(source,Admission::Composed)])?;
-            if let Admission::Run { attempt, .. } = source {
+            if let Admission::Run { attempt, .. } | Admission::Team { attempt, .. } = source {
                 ensure!(tx.execute(
                     "UPDATE run_attempts SET request=? WHERE id=? AND request IS NULL AND error IS NULL",
                     params![key,attempt],

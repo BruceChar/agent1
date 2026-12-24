@@ -63,6 +63,9 @@ impl Desk {
                 "唤醒 Bot"
             }
             '/' => {
+                if from == 0 {
+                    add("team", "团队协作 · 输入目标，自动分工和汇总");
+                }
                 for (name, info) in MODES {
                     add(name, info)
                 }

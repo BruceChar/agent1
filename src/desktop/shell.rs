@@ -400,6 +400,15 @@ impl Desk {
         } else {
             String::new()
         };
+        let visible = |i: usize| {
+            let t = &self.state.threads[i];
+            t.archived == self.show_archived
+                && (!t.team_member
+                    || t.waiting
+                    || self.current == Some(i)
+                    || self.nav.searching
+                    || self.show_archived)
+        };
         if self.nav.recent {
             let items = self
                 .order
@@ -407,7 +416,7 @@ impl Desk {
                 .copied()
                 .filter(|&i| {
                     let t = &self.state.threads[i];
-                    t.archived == self.show_archived
+                    visible(i)
                         && (query.is_empty()
                             || t.name.to_lowercase().contains(&query)
                             || folder_name(&t.root).to_lowercase().contains(&query))
@@ -427,7 +436,7 @@ impl Desk {
         }
         for &i in &self.order {
             let t = &self.state.threads[i];
-            if t.archived != self.show_archived {
+            if !visible(i) {
                 continue;
             }
             if let Some(&j) = index.get(&t.root) {

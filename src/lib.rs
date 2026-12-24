@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod orchestration;
 pub mod scheduler;
 pub mod store;
+pub mod team;
 #[cfg(test)]
 mod tests;
 pub mod wire;

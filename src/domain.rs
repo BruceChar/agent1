@@ -83,6 +83,8 @@ pub struct Turn {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Thread {
+    #[serde(skip)]
+    pub team_member: bool,
     #[serde(default)]
     pub updated: i64,
     pub id: String,
