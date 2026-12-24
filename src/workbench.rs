@@ -186,6 +186,10 @@ impl Workbench {
     pub fn revision(&self) -> u64 {
         *self.revision.borrow()
     }
+    /// Includes turns suspended on an approval. Dispatch hands off under this same lock.
+    pub fn has_active_requests(&self) -> bool {
+        !self.inner.lock().unwrap().running.is_empty()
+    }
     pub fn settings(&self) -> Result<Workspace> {
         self.inner.lock().unwrap().store.settings()
     }

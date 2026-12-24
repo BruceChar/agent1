@@ -220,17 +220,16 @@ impl Store {
                 detail,
                 status,
             } => {
-                self.0.execute("INSERT INTO messages(session,item,kind,title,text,status) VALUES(?,?,'tool',?,?,?)
+                self.0.execute("INSERT INTO messages(session,item,kind,title,text,status) VALUES(?,?,'tool',?,substr(?,-32000),?)
                     ON CONFLICT(session,item) DO UPDATE SET title=coalesce(nullif(excluded.title,''),title),
                     text=coalesce(nullif(excluded.text,''),text), status=coalesce(nullif(excluded.status,''),status)",
-                    params![sid,format!("{turn}:tool:{item}"),title,detail.chars().take(32000).collect::<String>(),status])?;
+                    params![sid,format!("{turn}:tool:{item}"),title,detail,status])?;
             }
             Event::ActivityDelta { item, detail } => {
                 self.0.execute("INSERT INTO messages(session,item,kind,title,text,status)
-                    VALUES(?,?,'tool','',?,'inProgress')
-                    ON CONFLICT(session,item) DO UPDATE SET text=substr(text || excluded.text,1,32000)
-                    WHERE length(text)<32000",
-                    params![sid,format!("{turn}:tool:{item}"),detail.chars().take(32000).collect::<String>()])?;
+                    VALUES(?,?,'tool','',substr(?,-32000),'inProgress')
+                    ON CONFLICT(session,item) DO UPDATE SET text=substr(text || excluded.text,-32000)",
+                    params![sid,format!("{turn}:tool:{item}"),detail])?;
             }
             Event::PermissionResolved { request } => {
                 self.0.execute(
@@ -426,8 +425,15 @@ impl Store {
             EXISTS(SELECT 1 FROM task_requests t JOIN run_attempts a ON a.request=t.id
                 JOIN teams g ON g.run=a.run WHERE t.session=s.id AND g.leader<>s.id)
                 AND NOT EXISTS(SELECT 1 FROM task_requests t LEFT JOIN run_attempts a ON a.request=t.id
-                    WHERE t.session=s.id AND a.request IS NULL)
+                    WHERE t.session=s.id AND a.request IS NULL),
+            active.leader IS NOT NULL,coalesce(active.waiting,0)
             FROM sessions s JOIN projects p ON s.project=p.id LEFT JOIN session_profiles f ON f.session=s.id
+            LEFT JOIN (
+                SELECT g.leader,max(EXISTS(SELECT 1 FROM messages WHERE session=t.session
+                    AND kind='permission' AND status='pending')) AS waiting
+                FROM task_requests t JOIN run_attempts a ON a.request=t.id JOIN teams g ON g.run=a.run
+                WHERE t.state='running' GROUP BY g.leader
+            ) active ON active.leader=s.id
             ORDER BY s.updated DESC,s.rowid DESC")?;
         let mut sessions = vec![];
         let mut rows = rows.query([])?;
@@ -458,6 +464,8 @@ impl Store {
             };
             sessions.push(Thread {
                 team_member: r.get(10)?,
+                team_running: r.get(11)?,
+                team_waiting: r.get(12)?,
                 queued: r.get(9)?,
                 pending: if selected == Some(id.as_str()) {
                     self.queue(&id)?
@@ -479,7 +487,10 @@ impl Store {
         Ok(sessions)
     }
     pub fn turns(&self, sid: &str, running: bool) -> Result<Vec<Turn>> {
-        let mut stmt=self.0.prepare("SELECT m.item,kind,title,text,status,can_allow,a.refs,a.outputs FROM messages m
+        let mut stmt=self.0.prepare("SELECT m.item,kind,title,text,status,can_allow,a.refs,a.outputs,
+            CASE WHEN kind='user' THEN (SELECT r.step FROM run_attempts r JOIN teams g ON g.run=r.run
+                WHERE r.request=m.item AND g.leader=m.session) END
+            FROM messages m
             LEFT JOIN attachments a ON a.session=m.session AND a.item=m.item WHERE m.session=? ORDER BY m.rowid")?;
         let mut rows = stmt.query([sid])?;
         let mut turns: Vec<Turn> = vec![];
@@ -495,6 +506,7 @@ impl Store {
                 };
                 turns.push(Turn {
                     id: r.get(0)?,
+                    team_step: r.get(8)?,
                     question: text,
                     references: files(6)?,
                     outputs: files(7)?,
@@ -502,10 +514,23 @@ impl Store {
                     ..Default::default()
                 });
             } else if let Some(t) = turns.last_mut() {
-                match kind.as_str(){
-                    "assistant"=>{if !t.answer.is_empty(){t.answer.push_str("\n\n");}t.answer.push_str(&text)},
-                    "error"|"info"=>t.status=text,
-                    _=>t.events.push(json!({"id":r.get::<_,String>(0)?,"kind":kind,"title":r.get::<_,String>(2)?,"text":text,"status":r.get::<_,String>(4)?,"can_allow":r.get::<_,bool>(5)?}))
+                match kind.as_str() {
+                    "assistant" => {
+                        if !t.answer.is_empty() {
+                            t.answer.push_str("\n\n");
+                        }
+                        t.answer.push_str(&text);
+                    }
+                    "error" | "info" => t.status = text,
+                    _ => t.events.push(json!({
+                        "id": r.get::<_,String>(0)?,
+                        "kind": kind,
+                        "title": r.get::<_,String>(2)?,
+                        "text": text,
+                        "status": r.get::<_,String>(4)?,
+                        "can_allow": r.get::<_,bool>(5)?,
+                        "offset": t.answer.len(),
+                    })),
                 }
             }
         }
@@ -523,5 +548,70 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         messages.reverse();
         Ok(messages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_keeps_tool_and_approval_between_assistant_items() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::new(Connection::open_in_memory()?)?;
+        let project = store.project(temp.path())?;
+        let sid = store.create(&project, "codex", None)?;
+        let key = store.begin(&sid, "检查项目", &[])?;
+        let emit = |event| store.event(&sid, &key, event);
+        emit(Event::Text {
+            item: "start".into(),
+            text: "读取".into(),
+            replace: false,
+        })?;
+        emit(Event::ActivityDelta {
+            item: "task".into(),
+            detail: "旧".repeat(32_001),
+        })?;
+        emit(Event::Permission {
+            request: id(),
+            title: "检查".into(),
+            detail: "只读".into(),
+            can_allow: true,
+        })?;
+        emit(Event::ActivityDelta {
+            item: "task".into(),
+            detail: "最新".into(),
+        })?;
+        emit(Event::Text {
+            item: "start".into(),
+            text: "读取项目".into(),
+            replace: true,
+        })?;
+        emit(Event::Text {
+            item: "result".into(),
+            text: "通过".into(),
+            replace: true,
+        })?;
+        let turns = store.turns(&sid, true)?;
+        let turn = &turns[0];
+        assert_eq!(turn.answer, "读取项目\n\n通过");
+        assert_eq!(turn.events.len(), 2);
+        assert_eq!(turn.events[0]["offset"], "读取项目".len());
+        assert_eq!(turn.events[1]["offset"], "读取项目".len());
+        let text = turn.events[0]["text"].as_str().unwrap();
+        assert_eq!(text.chars().count(), 32_000);
+        assert!(text.ends_with("最新"));
+        emit(Event::Activity {
+            item: "task".into(),
+            title: "检查".into(),
+            detail: format!("{}结论", "旧".repeat(32_000)),
+            status: "completed".into(),
+        })?;
+        store.finish(&sid, &Ok(Outcome::Completed))?;
+        let turns = store.turns(&sid, false)?;
+        let text = turns[0].events[0]["text"].as_str().unwrap();
+        assert_eq!(text.chars().count(), 32_000);
+        assert!(text.ends_with("结论"));
+        Ok(())
     }
 }

@@ -8,7 +8,7 @@ mod prompts;
 mod verification;
 pub use verification::{Audit, Check};
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Goal {
     pub id: String,
@@ -82,6 +82,8 @@ pub struct Note {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Team {
     pub leader: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_leader: Option<String>,
     #[serde(default)]
     pub notes: Vec<Note>,
     pub duties: Vec<Duty>,
@@ -148,6 +150,7 @@ impl Team {
     pub(crate) fn new(leader: String) -> Self {
         Self {
             leader,
+            previous_leader: None,
             notes: vec![],
             duties: vec![Duty::lead(Stage::Plan)],
             mail: vec![],
@@ -213,11 +216,11 @@ impl Team {
         let available = self.slots_left();
         let mut steps = vec![];
         if matches!(stage, Stage::Plan | Stage::Review) {
-            let text = &run.steps[self.start]
+            let text = run.steps[self.start]
                 .task
                 .as_ref()
                 .context("缺少主控结果")?
-                .answer;
+                .last_message();
             ensure!(text.len() <= 32768, "主控分工超过 32 KiB");
             let proposal: Proposal =
                 serde_json::from_str(unfence(text)).context("主控分工格式无效，请重试")?;
@@ -340,7 +343,11 @@ impl Team {
         i: usize,
         agents: &BTreeSet<String>,
     ) -> Result<()> {
-        let text = &run.steps[i].task.as_ref().context("缺少成员结果")?.answer;
+        let text = run.steps[i]
+            .task
+            .as_ref()
+            .context("缺少成员结果")?
+            .last_message();
         let from = &self.duties[i].agent;
         if stage == Stage::Mail {
             let mut replies = vec![];

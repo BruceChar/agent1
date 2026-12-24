@@ -63,7 +63,8 @@ impl Desk {
         };
         if let Some(i) = job {
             let receipt = self.host.send(sid, text, None)?;
-            self.jobs.push((receipt, i));
+            self.state.jobs[i].receipt = Some(receipt);
+            self.save();
         } else {
             self.host.submit_composed(
                 sid.clone(),
@@ -105,59 +106,33 @@ impl Desk {
         {
             self.notice = e.to_string();
         }
-        let mut remaining = Vec::new();
-        for (receipt, i) in std::mem::take(&mut self.jobs) {
-            let result = match self.host.task(&receipt.session, &receipt.request_id) {
-                Ok(task) if !task.terminal() => {
-                    remaining.push((receipt, i));
-                    continue;
-                }
-                Ok(task) => task.error.unwrap_or_else(|| "完成".into()),
-                Err(err) => format!("查询结果失败 · {err}"),
-            };
-            self.state.jobs[i].mark(Local::now().naive_local(), &result);
-            self.save();
-        }
-        self.jobs = remaining;
+        self.refresh_jobs();
         cx.notify();
     }
-    pub(super) fn events(&self, i: usize, idx: usize, t: &Turn, cx: &Context<Self>) -> Div {
-        let mut stack = col().gap_1();
-        for (n, e) in t.events.iter().enumerate() {
-            let title = e["title"].as_str().unwrap_or_default();
-            let detail = e["text"].as_str().unwrap_or_default();
-            let status = e["status"].as_str().unwrap_or_default();
-            let pending = e["kind"] == "permission" && status == "pending";
-            let header = format!("{title} · {status}");
-            let mut item = col()
-                .p_2()
-                .bg(rgb(FAINT))
-                .rounded(px(8.))
-                .child(label(header));
-            if !detail.is_empty() {
-                let display = if pending {
-                    detail.to_owned()
-                } else {
-                    detail.chars().take(320).collect()
-                };
-                item = item.child(div().text_size(px(13.)).child(display));
-            }
-            if pending {
-                item = item.child(self.approval_controls(
-                    format!("approval-{idx}-{n}"),
-                    &self.state.threads[i].id,
-                    &t.id,
-                    e,
-                    cx,
-                ));
-            }
-            stack = stack.child(item);
-        }
-        stack
-    }
 
+    pub(super) fn refresh_jobs(&mut self) {
+        let mut changed = false;
+        for job in &mut self.state.jobs {
+            let Some(receipt) = &job.receipt else {
+                continue;
+            };
+            let result = match self.host.task(&receipt.session, &receipt.request_id) {
+                Ok(task) if !task.terminal() => continue,
+                Ok(task) => task.error.unwrap_or_else(|| "完成".into()),
+                Err(err) => {
+                    self.notice = format!("查询定时任务失败 · {err}");
+                    continue;
+                }
+            };
+            job.receipt = None;
+            job.status = format!("{} · {result}", Local::now().format("%m/%d %H:%M"));
+            changed = true;
+        }
+        if changed {
+            self.save();
+        }
+    }
     pub(super) fn approval_controls(
-        &self,
         prefix: String,
         sid: &str,
         key: &str,

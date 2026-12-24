@@ -232,14 +232,9 @@ impl Desk {
             let duty = &team.duties[i];
             if duty.stage != Stage::Work && step.state != Phase::Completed && !run.state.finished()
             {
-                let title = match duty.stage {
-                    Stage::Plan => "拆解目标",
-                    Stage::Mail => "处理消息",
-                    Stage::Review => "复核分工",
-                    Stage::Verify => "独立验收",
-                    _ => "汇总报告",
-                };
-                page = page.child(self.goal_controls(panel().child(title), run, i, cx));
+                let card = panel().child(teams::phase_title(duty.stage));
+                let card = teams::progress(card, i, step, duty.stage);
+                page = page.child(self.goal_controls(card, run, i, cx));
             }
         }
         if !tasks.is_empty() {
@@ -306,11 +301,7 @@ impl Desk {
                         excerpt(&task.outputs.join("、"))
                     )));
                 }
-                if !task.answer.is_empty() {
-                    card = card.child(
-                        label(format!("结果   {}", excerpt(&task.answer))).text_color(rgb(INK)),
-                    );
-                }
+                card = teams::progress(card, i, step, duty.stage);
             }
             if let Some(check) = team
                 .last_audit()

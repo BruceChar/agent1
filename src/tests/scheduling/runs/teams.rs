@@ -52,6 +52,68 @@ impl AgentSession for Worker {
     ) -> Result<Outcome> {
         let proposal;
         let large;
+        if text.contains("followup!") {
+            let input: Value = serde_json::from_str(text.lines().last().unwrap())?;
+            let prior = &input["previous_delivery"];
+            ensure!(
+                prior["goal"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("extended-report!") && s.len() <= 2048)
+            );
+            ensure!(
+                prior["answer"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("prior report") && s.len() <= 8192)
+            );
+            ensure!(prior["answer_truncated"] == true && prior["goal_truncated"] == true);
+            ensure!(!text.contains("do-not-send"));
+        }
+        if text.contains("roster!") {
+            let input: Value = serde_json::from_str(text.lines().last().unwrap())?;
+            let context = &input["workbench"];
+            ensure!(!text.contains("private-skill") && !text.contains("private-service"));
+            if text.contains("[team:plan]") || text.contains("[team:review]") {
+                ensure!(context["manager"]["instructions"] == "manager-style");
+                ensure!(context["counts"]["projects"].is_number());
+                ensure!(text.contains("manual-role"));
+                if text.contains("reuse!") {
+                    ensure!(text.contains("edited-local-role"));
+                }
+            } else if text.contains("[team:work]") {
+                ensure!(!text.contains("manager-style"));
+                ensure!(text.contains("tty=true"));
+                let role = &context["specialist"];
+                ensure!(input["agent"] == role["name"]);
+                if input["agent"] == "A" {
+                    ensure!(role["instructions"] == "manual-role");
+                } else if text.contains("reuse!") {
+                    ensure!(role["instructions"] == "edited-local-role");
+                }
+            } else if text.contains("[team:verify]") {
+                ensure!(context.is_null());
+                ensure!(!text.contains("manager-style") && !text.contains("manual-role"));
+            }
+            if text.contains("isolated!") {
+                ensure!(!text.contains("edited-local-role"));
+            }
+        }
+        if text.contains("progress!") {
+            emit(Event::Text {
+                item: "progress".into(),
+                text: "正在核对\n\n执行中".into(),
+                replace: false,
+            })?;
+            emit(Event::Activity {
+                item: "read".into(),
+                title: "检查文件".into(),
+                detail: "日志".repeat(800),
+                status: "inProgress".into(),
+            })?;
+            emit(Event::ActivityDelta {
+                item: "read".into(),
+                detail: "最新进度".into(),
+            })?;
+        }
         let answer = if text.contains("[team:plan]") {
             if text.contains("invalid!") {
                 r#"{"tasks":[{"agent":"outside","prompt":"x","bin":"sh"}]}"#
@@ -65,6 +127,7 @@ impl AgentSession for Worker {
             }
         } else if text.contains("[team:verify]") {
             ensure!(self.2, "verifier must be read-only");
+            ensure!(!text.contains("正在核对"), "progress polluted evidence");
             let input: Value = serde_json::from_str(text.lines().last().unwrap())?;
             let prior = input["previous_audit"].is_object();
             if prior && text.contains("readonly-repair!") {
@@ -101,7 +164,14 @@ impl AgentSession for Worker {
             if text.contains("empty-final!") && !self.1.join("ready").exists() {
                 return Ok(Outcome::Completed);
             }
-            "final report"
+            if text.contains("extended-report!") && !text.contains("followup!") {
+                large = format!("prior report {} do-not-send", "资".repeat(4096));
+                &large
+            } else if text.contains("blank-final!") {
+                " "
+            } else {
+                "final report"
+            }
         } else if text.contains("[team:review]") {
             if text.contains("custom-plan!") {
                 ensure!(text.contains("验收证据"), "missing review criteria");
@@ -198,6 +268,124 @@ async fn launch(app: &Router, pid: &str, goal: &str) -> Value {
         StatusCode::OK,
     )
     .await
+}
+
+#[tokio::test]
+async fn followup_binds_to_a_completed_leader_in_the_same_project() -> Result<()> {
+    use crate::orchestration::Phase;
+    use crate::team::Goal;
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    let goal = format!("extended-report! {} do-not-send", "字".repeat(1200));
+    let first = launch(&app, &pid, &goal).await;
+    assert_eq!(first["state"], "completed");
+    let leader = first["team"]["leader"].as_str().unwrap();
+    let member = first["steps"][1]["task"]["session"].as_str().unwrap();
+    let other = TempDir::new()?;
+    let other_pid = host.add_project(other.path())?;
+    let failed = launch(&app, &pid, "invalid!").await;
+    let key = id();
+    let goal = |project: &str| Goal {
+        id: key.clone(),
+        project: project.into(),
+        goal: "followup!".into(),
+    };
+    let start = |project: &str, previous: &str| {
+        host.team_followup(goal(project), None, vec![], vec![], previous.into())
+    };
+    let before = host.threads(None)?.len();
+    assert!(start(&other_pid, leader).is_err());
+    assert!(start(&pid, member).is_err());
+    assert!(start(&pid, failed["team"]["leader"].as_str().unwrap()).is_err());
+    assert_eq!(host.threads(None)?.len(), before);
+    let next = start(&pid, leader)?;
+    let successor = next.team.as_ref().unwrap();
+    assert_ne!(successor.leader, leader);
+    assert_eq!(successor.previous_leader.as_deref(), Some(leader));
+    assert_eq!(start(&pid, leader)?.team.unwrap().leader, successor.leader);
+    assert!(
+        host.team_from_chat(goal(&pid), None, vec![], vec![])
+            .is_err()
+    );
+    let done = host.wait_run(&next.id, Duration::from_secs(5)).await?;
+    assert_eq!(done.state, Phase::Completed, "{done:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordinator_delegates_by_role_without_granting_a_bots_capabilities() -> Result<()> {
+    let dir = TempDir::new()?;
+    let other = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    let mut settings = host.settings()?;
+    settings.bots[0].instructions = "manager-style".into();
+    settings.bots[0]
+        .skills
+        .push(settings.skills[0].name.clone());
+    settings.skills[0].body = "private-skill".into();
+    settings.bots[1].name = "A".into();
+    settings.bots[1].instructions = "manual-role".into();
+    settings.bots[1].servers.push("private-service".into());
+    host.save_settings(&settings)?;
+    let first = launch(&app, &pid, "roster!").await;
+    assert_eq!(first["state"], "completed", "{first}");
+    let roles = host.specialists(dir.path())?;
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0].name, "B");
+    assert!(roles[0].skills.is_empty() && roles[0].servers.is_empty());
+    assert!(!roles[0].instructions.contains("verify"));
+    assert!(host.save_specialist(dir.path(), "B", "  ").is_err());
+    assert!(
+        host.save_specialist(dir.path(), "B", &"x".repeat(4097))
+            .is_err()
+    );
+    host.save_specialist(dir.path(), "B", "edited-local-role")?;
+    let reused = launch(&app, &pid, "roster! reuse!").await;
+    assert_eq!(reused["state"], "completed", "{reused}");
+    assert_eq!(
+        host.specialists(dir.path())?[0].instructions,
+        "edited-local-role"
+    );
+    let project = host.add_project(other.path())?;
+    assert!(host.specialists(other.path())?.is_empty());
+    assert!(
+        host.save_specialist(other.path(), "B", "wrong project")
+            .is_err()
+    );
+    let isolated = launch(&app, &project, "roster! isolated!").await;
+    assert_eq!(isolated["state"], "completed", "{isolated}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn progress_items_do_not_override_team_protocol_or_fill_an_empty_summary() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (host, pid, app) = script(&dir);
+    let report = launch(&app, &pid, "progress!").await;
+    assert_eq!(report["state"], "completed", "{report}");
+    assert_eq!(report["team"]["mail"][1]["body"], "verified proof");
+    let task = &report["steps"][9]["task"];
+    assert_eq!(task["answer"], "正在核对\n\n执行中\n\nfinal report");
+    assert!(task.get("activity").is_none());
+    let run = host.run_report(report["id"].as_str().unwrap())?;
+    let summary = run.steps[9].task.as_ref().unwrap();
+    assert_eq!(summary.last_message(), "final report");
+    assert_eq!(summary.commentary(), "正在核对\n\n执行中");
+    let activity = summary.activity.as_ref().unwrap();
+    assert_eq!(activity.title, "检查文件");
+    assert_eq!(activity.status, "inProgress");
+    assert_eq!(activity.detail.chars().count(), 1024);
+    assert!(activity.detail.ends_with("最新进度"));
+    let blank = launch(&app, &pid, "progress! blank-final!").await;
+    assert_eq!(blank["state"], "failed");
+    assert_eq!(blank["team"]["duties"][9]["stage"], "final");
+    assert!(
+        blank["steps"][9]["error"]
+            .as_str()
+            .unwrap()
+            .contains("汇总")
+    );
+    Ok(())
 }
 
 #[tokio::test]

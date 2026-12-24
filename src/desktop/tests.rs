@@ -265,7 +265,7 @@ fn render_native_workspace_and_switch_projects() -> Result<()> {
     Ok(())
 }
 
-fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+pub(super) fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     cx.update(|w, app| w.draw(app).clear());
     let rect = cx
         .debug_bounds(selector)
@@ -430,7 +430,7 @@ fn with_answer(
     with_session(&temp, host, sid, check)
 }
 
-fn with_session(
+pub(super) fn with_session(
     temp: &tempfile::TempDir,
     host: std::sync::Arc<Workbench>,
     sid: String,
@@ -827,6 +827,66 @@ fn fan_in_by_mouse_and_open_worker_conversation() -> Result<()> {
 }
 
 #[test]
+fn scheduled_receipt_survives_window_recreation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::new(Connection::open_in_memory()?)?;
+    let sid = store.create_native(&store.project(temp.path())?, &Profile::default())?;
+    let id = store.begin(&sid, "scheduled", &[])?;
+    store.finish(&sid, &Ok(agent_adapter::Outcome::Completed))?;
+    let state = Workspace {
+        jobs: serde_json::from_value(serde_json::json!([{
+            "name":"定时检查","bot":0,"prompt":"scheduled","time":"09:00","period":0,
+            "active":false,"since":123,"status":"01/01 09:00 · 执行中",
+            "receipt":{"session":sid,"request_id":id,"delivery":"admitted_submitted"}
+        }]))?,
+        ..Default::default()
+    };
+    store.save_settings(&state)?;
+    assert!(store.settings()?.jobs[0].status.ends_with("执行中"));
+    let host = Workbench::new(store, vec![]);
+    with_session(&temp, host.clone(), sid, |ui, desk| {
+        ui.update(|_, app| {
+            desk.update(app, |s, _| {
+                s.state = host.settings().unwrap();
+                s.refresh_jobs();
+                let state = host.settings().unwrap();
+                assert!(state.jobs[0].status.ends_with("完成"));
+                assert!(state.jobs[0].receipt.is_none());
+                assert_eq!(state.jobs[0].since, 123);
+            })
+        })
+    })
+}
+
+#[test]
+fn edit_the_global_manager_and_create_a_specialist_by_mouse() -> Result<()> {
+    with_answer("就绪", |ui, desk| {
+        click(ui, "Bots");
+        for (button, name, style) in [
+            ("edit-0", "我的秘书", "简洁汇报，先给出结果"),
+            ("add", "自动化测试员", "核对实际测试状态"),
+        ] {
+            click(ui, button);
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| {
+                    let fields = &s.form.as_ref().unwrap().fields;
+                    fields[0].1.update(cx, |v, cx| v.set_value(name, w, cx));
+                    fields[1].1.update(cx, |v, cx| v.set_value(style, w, cx));
+                    cx.notify();
+                })
+            });
+            click(ui, "submit");
+        }
+        ui.update(|_, app| {
+            let saved = desk.read(app).host.settings().unwrap();
+            assert_eq!(saved.bots[0].name, "我的秘书");
+            assert_eq!(saved.bots[0].instructions, "简洁汇报，先给出结果");
+            assert_eq!(saved.bots.last().unwrap().name, "自动化测试员");
+        });
+    })
+}
+
+#[test]
 fn one_goal_runs_in_the_main_conversation() -> Result<()> {
     team_by_mouse(false)
 }
@@ -899,6 +959,21 @@ fn team_by_mouse(writable: bool) -> Result<()> {
                 assert!(text.contains("独立结果"));
                 "复核完成"
             } else {
+                emit(Event::Text {
+                    item: "progress".into(),
+                    text: "正在检查项目配置".into(),
+                    replace: false,
+                })?;
+                emit(Event::Activity {
+                    item: "check".into(),
+                    title: "运行检查".into(),
+                    detail: String::new(),
+                    status: "inProgress".into(),
+                })?;
+                emit(Event::ActivityDelta {
+                    item: "check".into(),
+                    detail: "本地检查已启动".into(),
+                })?;
                 emit(Event::Permission {
                     request: "req1".into(),
                     title: "tool".into(),
@@ -963,8 +1038,17 @@ fn team_by_mouse(writable: bool) -> Result<()> {
         ui.update(|w, app| {
             desk.update(app, |s, cx| {
                 s.dir = data.path().to_owned();
-                s.composer
-                    .update(cx, |field, cx| field.set_value("/team 检查当前项目", w, cx));
+                s.composer.update(cx, |field, cx| {
+                    field.set_value(
+                        if writable {
+                            "/team 检查当前项目"
+                        } else {
+                            "检查当前项目"
+                        },
+                        w,
+                        cx,
+                    )
+                });
                 cx.notify();
             })
         });
@@ -1012,6 +1096,32 @@ fn team_by_mouse(writable: bool) -> Result<()> {
         }
         assert_eq!(wait().state, agent_one::orchestration::Phase::Waiting);
         refresh(ui);
+        assert!(ui.debug_bounds("team-stream-1").is_some());
+        if !writable {
+            ui.update(|w, app| {
+                desk.update(app, |s, cx| {
+                    s.composer
+                        .update(cx, |field, cx| field.set_value("附验证依据", w, cx));
+                    cx.notify();
+                })
+            });
+            click(ui, "team-guide");
+            assert_eq!(wait().team.unwrap().notes[0].text, "附验证依据");
+            refresh(ui);
+        }
+        assert!(ui.debug_bounds("team-activity-1").is_some());
+        ui.update(|_, app| {
+            let s = desk.read(app);
+            let leader = &s.state.threads[s.current.unwrap()];
+            assert!(leader.team_running && leader.team_waiting);
+        });
+        assert!(ui.debug_bounds("stop").is_some());
+        ui.update(|_, app| {
+            assert_eq!(
+                desk.read(app).collaboration.active().unwrap().id,
+                runs[0].id
+            );
+        });
         click(ui, "team-approval-1-0-true");
         let done = wait();
         assert_eq!(done.state, agent_one::orchestration::Phase::Completed);
@@ -1040,6 +1150,22 @@ fn team_by_mouse(writable: bool) -> Result<()> {
             return;
         }
         assert!(ui.debug_bounds("team-changes").is_none());
+        click(ui, "Bots");
+        click(ui, "specialist-edit-0");
+        ui.update(|w, app| {
+            desk.update(app, |s, cx| {
+                s.form.as_ref().unwrap().fields[0]
+                    .1
+                    .update(cx, |v, cx| v.set_value("核对测试记录", w, cx));
+                cx.notify();
+            })
+        });
+        click(ui, "submit");
+        assert_eq!(
+            host.specialists(temp.path()).unwrap()[0].instructions,
+            "核对测试记录"
+        );
+        click(ui, "Chat");
         click(ui, "team-board");
         assert!(ui.debug_bounds("goal-verdict").is_some());
         click(ui, "goal-copy-audit");

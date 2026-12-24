@@ -7,6 +7,9 @@ use std::{
 };
 
 const RAIL: f32 = 274.;
+pub(super) const STRIP: f32 = 48.;
+const MIN_RAIL: f32 = 222.;
+const MIN_CHAT: f32 = 458.;
 const PAPER: u32 = 0xf7f7f7;
 type Location = (PathBuf, Option<usize>);
 
@@ -110,15 +113,15 @@ fn age(updated: i64, now: i64) -> String {
 
 impl Desk {
     pub(super) fn rail(&self, view: Pixels, panel: bool) -> Option<Pixels> {
-        let space = view - if panel { px(PANEL_WIDTH) } else { px(0.) };
-        (self.sidebar && space >= px(714.)).then(|| self.nav.width.min(space - px(488.)))
+        let space = view - px(STRIP + MIN_CHAT) - if panel { px(PANEL_WIDTH) } else { px(0.) };
+        (self.sidebar && space >= px(MIN_RAIL)).then(|| self.nav.width.min(space))
     }
 
     pub(super) fn resize_handle(&self, width: Pixels, cx: &Context<Self>) -> Stateful<Div> {
         div()
             .id("sidebar-divider")
             .absolute()
-            .left(width - px(3.))
+            .left(px(STRIP) + width - px(3.))
             .top(px(46.))
             .bottom_0()
             .w(px(6.))
@@ -138,7 +141,7 @@ impl Desk {
             return;
         }
         if event.pressed_button == Some(MouseButton::Left) {
-            self.nav.width = event.position.x.clamp(px(222.), px(410.));
+            self.nav.width = (event.position.x - px(STRIP)).clamp(px(MIN_RAIL), px(410.));
         } else {
             self.nav.resizing = false;
         }
@@ -147,7 +150,8 @@ impl Desk {
 
     fn toggle_sidebar(&mut self, w: &Window) {
         let panel = self.view == Page::Chat && self.explorer.visible;
-        let narrow = w.viewport_size().width < px(1026.) && panel;
+        let narrow =
+            panel && w.viewport_size().width < px(STRIP + MIN_RAIL + MIN_CHAT + PANEL_WIDTH);
         if narrow {
             self.explorer.visible = false;
             self.sidebar = true;
@@ -255,7 +259,7 @@ impl Desk {
             .pl(px(if cfg!(target_os = "macos") { 82. } else { 11. }))
             .pr_2()
             .when(sidebar, |d| {
-                d.w(width)
+                d.w(width + px(STRIP))
                     .bg(rgb(PAPER))
                     .border_r_1()
                     .border_color(rgb(RULE))
@@ -292,6 +296,7 @@ impl Desk {
             ));
             if let Some(i) = self.current
                 && !self.running()
+                && !self.state.threads[i].team_running
             {
                 let archived = self.state.threads[i].archived;
                 actions = actions.child(icon_button(
@@ -434,8 +439,13 @@ impl Desk {
             index.insert(root, groups.len());
             groups.push((root.clone(), vec![]));
         }
+        let trees = self.dir.join("worktrees");
+        let mut member_trees = HashSet::new();
         for &i in &self.order {
             let t = &self.state.threads[i];
+            if t.team_member && t.root.parent() == Some(&trees) {
+                member_trees.insert(&t.root);
+            }
             if !visible(i) {
                 continue;
             }
@@ -450,12 +460,65 @@ impl Desk {
         }
         groups.retain(|(root, items)| {
             !items.is_empty()
-                || (!self.show_archived && folder_name(root).to_lowercase().contains(&query))
+                || (!self.show_archived
+                    && (root == &self.state.root
+                        || self.nav.searching
+                        || !member_trees.contains(root))
+                    && folder_name(root).to_lowercase().contains(&query))
         });
         groups
     }
+    pub(super) fn management_strip(&self, cx: &Context<Self>) -> Div {
+        let mut strip = col()
+            .debug_selector(|| "management-strip".into())
+            .w(px(STRIP))
+            .h_full()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .py(px(10.))
+            .border_r_1()
+            .border_color(rgb(RULE))
+            .bg(rgb(PAPER))
+            .text_color(rgb(0x525252));
+        for (id, page, icon) in [
+            ("Chat", Page::Chat, I::GalleryVerticalEnd),
+            ("Bots", Page::Bots, I::Bot),
+            ("Mcp", Page::Mcp, I::Globe),
+            ("Jobs", Page::Jobs, I::Calendar),
+            ("Runs", Page::Runs, I::LayoutDashboard),
+            ("Skills", Page::Skills, I::BookOpen),
+            ("settings", Page::Model, I::Settings),
+        ] {
+            if page == Page::Model {
+                strip = strip.child(gap());
+            }
+            let tip = if page == Page::Chat {
+                "返回会话"
+            } else {
+                page.title()
+            };
+            strip = strip.child(
+                icon_button(id, tip, icon, cx, move |s, w, cx| match page {
+                    Page::Runs => s.open_runs(w, cx),
+                    Page::Model => s.edit(page, None, w, cx),
+                    Page::Chat => {
+                        s.go(page);
+                        s.composer.update(cx, |field, cx| field.focus(w, cx));
+                    }
+                    _ => s.go(page),
+                })
+                .size(px(34.))
+                .when(self.view == page, |d| {
+                    d.bg(rgb(0xe2e9f3)).text_color(rgb(0x295a96))
+                }),
+            );
+        }
+        strip
+    }
+
     pub(super) fn sidebar(&self, width: Pixels, cx: &Context<Self>) -> Div {
-        let mut nav = col()
+        let nav = col()
             .gap(px(1.))
             .pt_1()
             .child(btn(
@@ -473,30 +536,7 @@ impl Desk {
                 self.nav.searching,
                 cx,
                 |s, w, cx| s.toggle_search(w, cx),
-            ))
-            .child(btn(
-                "Runs",
-                Page::Runs.title(),
-                Some(I::Inbox),
-                self.view == Page::Runs,
-                cx,
-                Self::open_runs,
             ));
-        for (page, icon) in [
-            (Page::Jobs, I::Calendar),
-            (Page::Skills, I::BookOpen),
-            (Page::Bots, I::Bot),
-            (Page::Mcp, I::Globe),
-        ] {
-            nav = nav.child(btn(
-                format!("{page:?}"),
-                page.title(),
-                Some(icon),
-                self.view == page,
-                cx,
-                move |s, _, _| s.go(page),
-            ))
-        }
         let section = row()
             .pl(px(10.))
             .mt_4()
@@ -574,7 +614,11 @@ impl Desk {
             if !self.nav.recent {
                 let closed = !self.nav.searching && self.nav.collapsed.contains(&path);
                 let dir = path.clone();
-                let short = folder_name(&path);
+                let short = if path.parent() == Some(&self.dir.join("worktrees")) {
+                    format!("工作树 · {:.8}", folder_name(&path))
+                } else {
+                    folder_name(&path)
+                };
                 let full = path.display().to_string();
                 let group = btn(
                     format!("group-{n}"),
@@ -621,15 +665,20 @@ impl Desk {
             }
             for i in items {
                 let t = &self.state.threads[i];
-                let stamp = if t.waiting {
+                let stamp = if t.waiting || t.team_waiting {
                     "待审批".into()
+                } else if self.collaboration.leader(&t.id)
+                    && let Some(run) = self.collaboration.active()
+                    && !run.state.active()
+                {
+                    runs::phase(run.state).into()
                 } else if t.queued > 0 {
                     if t.running {
                         format!("排队 {}", t.queued)
                     } else {
                         format!("暂停 {}", t.queued)
                     }
-                } else if t.running {
+                } else if t.running || t.team_running {
                     "运行中".into()
                 } else {
                     age(t.updated, now)
@@ -679,17 +728,77 @@ impl Desk {
             .when(self.nav.searching, |d| {
                 d.child(div().mb_2().child(Input::new(&self.nav.filter)))
             })
-            .child(list)
-            .child(
-                btn(
-                    "settings",
-                    "设置",
-                    Some(I::Settings),
-                    self.view == Page::Model,
-                    cx,
-                    |s, w, cx| s.edit(Page::Model, None, w, cx),
-                )
-                .my_2(),
-            )
+            .child(list.mb_2())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Page, Profile, Result, Workbench};
+    use crate::desktop::tests::{click, with_session};
+    use agent_one::store::Store;
+
+    #[test]
+    fn member_worktrees_do_not_leave_empty_project_headers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::new(rusqlite::Connection::open_in_memory()?)?;
+        let project = store.project(temp.path())?;
+        let sid = store.create_native(&project, &Profile::default())?;
+        with_session(&temp, Workbench::new(store, vec![]), sid, |ui, desk| {
+            ui.update(|_, app| {
+                desk.update(app, |d, cx| {
+                    let tree = d
+                        .dir
+                        .join("worktrees")
+                        .join("2c759018-a81f-44a2-b69d-a0ad23df0319");
+                    let root = d.state.root.clone();
+                    d.nav.projects = vec![root.clone(), tree.clone()];
+                    d.state.threads[0].team_member = true;
+                    d.state.threads[0].root = tree.clone();
+                    d.current = None;
+                    assert_eq!(d.groups(cx), vec![(root.clone(), vec![])]);
+                    d.state.threads[0].waiting = true;
+                    assert_eq!(
+                        d.groups(cx),
+                        vec![(root.clone(), vec![]), (tree.clone(), vec![0])]
+                    );
+                    d.state.threads[0].waiting = false;
+                    d.current = Some(0);
+                    assert_eq!(d.groups(cx), vec![(root, vec![]), (tree, vec![0])]);
+                });
+            });
+        })
+    }
+
+    #[test]
+    fn management_icons_stay_available_when_projects_collapse() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::new(rusqlite::Connection::open_in_memory()?)?;
+        let project = store.project(temp.path())?;
+        let sid = store.create_native(&project, &Profile::default())?;
+        with_session(&temp, Workbench::new(store, vec![]), sid, |ui, desk| {
+            let bots = ui.debug_bounds("Bots").unwrap();
+            let new = ui.debug_bounds("new").unwrap();
+            assert!(bots.right() <= new.left());
+            click(ui, "sidebar");
+            for (id, expected) in [
+                ("Bots", Page::Bots),
+                ("Mcp", Page::Mcp),
+                ("Jobs", Page::Jobs),
+                ("Runs", Page::Runs),
+                ("Skills", Page::Skills),
+                ("settings", Page::Model),
+                ("Chat", Page::Chat),
+            ] {
+                assert_eq!(ui.debug_bounds(id).unwrap().left(), bots.left());
+                click(ui, id);
+                ui.update(|_, app| {
+                    let d = desk.read(app);
+                    assert_eq!(d.view, expected);
+                    assert_eq!(d.current, Some(0));
+                    assert!(!d.sidebar);
+                });
+            }
+        })
     }
 }

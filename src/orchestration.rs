@@ -68,7 +68,7 @@ impl Plan {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Pause,
@@ -79,7 +79,7 @@ pub enum Action {
     Resolve { attempt: String, decision: String },
 }
 
-#[derive(Debug, Copy, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Blocked,
@@ -111,7 +111,7 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Step {
     #[serde(flatten)]
     pub spec: StepSpec,
@@ -142,7 +142,7 @@ impl Step {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<crate::team::Team>,
@@ -154,7 +154,7 @@ pub struct Run {
     pub state: Phase,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Summary {
     pub id: String,
     pub title: String,

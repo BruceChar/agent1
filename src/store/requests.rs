@@ -1,6 +1,6 @@
 //! Durable task receipts. A running request's ID is the associated user message ID.
 use super::{Store, id};
-use crate::scheduler::{MAX_PENDING, Pending, Receipt, State, Task};
+use crate::scheduler::{Activity, MAX_PENDING, Pending, Receipt, State, Task};
 use agent_adapter::Outcome;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -219,12 +219,30 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let mut answers=self.0.prepare("SELECT text FROM messages WHERE session=? AND kind='assistant' AND item GLOB ? ORDER BY rowid")?;
-        let answer = answers
+        let parts = answers
             .query_map(params![sid, format!("{key}:text:*")], |r| {
                 r.get::<_, String>(0)
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .join("\n\n");
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Item boundaries come from the adapter. Paragraphs within an item are data.
+        let answer = parts.join("\n\n");
+        let last_start = answer.len() - parts.last().map_or(0, String::len);
+        let activity = self
+            .0
+            .query_row(
+                "SELECT substr(title,1,256),substr(text,-1024),substr(status,1,64)
+             FROM messages WHERE session=? AND kind='tool' AND item GLOB ?
+             ORDER BY rowid DESC LIMIT 1",
+                params![sid, format!("{key}:tool:*")],
+                |r| {
+                    Ok(Activity {
+                        title: r.get(0)?,
+                        detail: r.get(1)?,
+                        status: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
         let mut approvals = vec![];
         if state == State::Waiting {
             let mut stmt=self.0.prepare("SELECT item,title,text,can_allow FROM messages WHERE session=? AND kind='permission' AND status='pending' ORDER BY rowid")?;
@@ -243,6 +261,8 @@ impl Store {
             state,
             text,
             answer,
+            last_start,
+            activity,
             error,
             approvals,
             outputs: outputs

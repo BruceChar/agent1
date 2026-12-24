@@ -87,11 +87,11 @@ impl Team {
 
     pub(super) fn apply_audit(&mut self, run: &Run) -> Result<Vec<StepSpec>> {
         let n = self.duties.len();
-        let answer = &run.steps[self.start]
+        let answer = run.steps[self.start]
             .task
             .as_ref()
             .context("缺少验收答复")?
-            .answer;
+            .last_message();
         let audit = self.parse_audit(answer)?;
         let passed = audit.goal_passed;
         let mut redo: BTreeSet<_> = audit

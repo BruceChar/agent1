@@ -1,9 +1,91 @@
 //! Inline team controls live with the originating conversation.
 use super::*;
 use agent_one::{
-    orchestration::{Action, Phase, Run},
+    orchestration::{Action, Phase, Run, Step},
     team::{Goal, Stage},
 };
+
+const BLUE: u32 = 0x315ea8;
+
+pub(super) fn phase_title(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Plan => "拆解目标、分配任务",
+        Stage::Work => "执行分工",
+        Stage::Mail => "处理成员消息",
+        Stage::Review => "复核各项结果",
+        Stage::Verify => "独立验收",
+        Stage::Final => "汇总交付报告",
+    }
+}
+
+pub(super) fn progress(mut item: Div, i: usize, step: &Step, stage: Stage) -> Div {
+    let Some(task) = &step.task else { return item };
+    let active = step.state.active();
+    let last = task.last_message().trim_start();
+    let structured =
+        last.starts_with('{') || last.starts_with("```json") || last.starts_with("```\n{");
+    let control = matches!(stage, Stage::Plan | Stage::Review | Stage::Verify);
+    let body = if (control && (!active || structured || last.starts_with('`')))
+        || (stage == Stage::Work && structured)
+    {
+        task.commentary()
+    } else {
+        &task.answer
+    };
+    let mut preview = timeline::output_tail(body).to_owned();
+    if stage == Stage::Work
+        && structured
+        && last.len() < 65536
+        && let Ok(report) = serde_json::from_str::<serde_json::Value>(
+            last.trim_matches('`').trim_start_matches("json").trim(),
+        )
+        && let Some(result) = report["answer"].as_str()
+    {
+        preview = timeline::output_tail(result).to_owned();
+    }
+    if !preview.is_empty() {
+        item = item.child(
+            div()
+                .debug_selector(|| format!("team-stream-{i}"))
+                .text_size(px(14.))
+                .line_height(px(22.))
+                .child(preview),
+        );
+    } else if active && task.activity.is_none() {
+        let hint = if structured {
+            "正在整理结果…"
+        } else {
+            "等待引擎返回内容…"
+        };
+        item = item.child(label(hint).text_color(rgb(BLUE)));
+    }
+    if let Some(a) = &task.activity {
+        let state = match timeline::activity_status(&a.status) {
+            "执行中" if !active => "未返回结果",
+            state => state,
+        };
+        let detail = timeline::output_tail(&a.detail);
+        let name = if a.title.is_empty() {
+            "工具"
+        } else {
+            &a.title
+        };
+        let title = format!("{name}   ·   {state}");
+        item = item.child(
+            col()
+                .debug_selector(|| format!("team-activity-{i}"))
+                .rounded(px(7.))
+                .bg(rgb(0xf5f6f9))
+                .px_3()
+                .py_1()
+                .child(label(title).text_color(rgb(BLUE)))
+                .when(!detail.is_empty(), |d| {
+                    d.child(label(detail.to_owned()).text_color(rgb(INK)))
+                }),
+        );
+    }
+    item
+}
 
 #[derive(Default)]
 pub(super) struct Inline {
@@ -27,24 +109,12 @@ impl Inline {
             .and_then(|r| r.team.as_ref())
             .is_some_and(|t| t.leader == sid)
     }
-    pub(super) fn internal(&self, key: &str) -> bool {
-        self.report.as_ref().is_some_and(|r| {
-            r.steps.iter().enumerate().any(|(i, s)| {
-                s.task.as_ref().is_some_and(|t| t.request_id == key)
-                    && r.team
-                        .as_ref()
-                        .is_some_and(|t| matches!(t.duties[i].stage, Stage::Plan | Stage::Review))
-            })
-        })
+    pub(super) fn active(&self) -> Option<&Run> {
+        self.report.as_ref().filter(|r| !r.state.finished())
     }
-    pub(super) fn is_final(&self, key: &str) -> bool {
-        self.report.as_ref().is_some_and(|r| {
-            r.team.as_ref().is_some_and(|t| t.finalizing())
-                && r.steps
-                    .last()
-                    .and_then(|s| s.task.as_ref())
-                    .is_some_and(|t| t.request_id == key)
-        })
+    pub(super) fn stage(&self, turn: &Turn) -> Option<Stage> {
+        let team = self.report.as_ref()?.team.as_ref()?;
+        Some(team.duties.get(turn.team_step?)?.stage)
     }
 }
 
@@ -54,11 +124,37 @@ impl Desk {
             .strip_prefix("/team")
             .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
         {
-            return Some(self.begin_team(goal.trim()));
+            return Some(self.begin_team(goal.trim(), None));
         }
-        let run = self.collaboration.report.as_ref()?;
-        if run.state.finished() {
-            return None;
+        let Some(run) = self.collaboration.active() else {
+            let route = agent_one::directives::Directives::parse(&self.state, text).ok()?;
+            let new_goal = self.current.is_none()
+                || self.current.is_some_and(|i| {
+                    let t = &self.state.threads[i];
+                    t.turns.is_empty()
+                        || (self.collaboration.leader(&t.id)
+                            && t.turns.last().is_some_and(|t| t.team_step.is_some()))
+                });
+            return (new_goal
+                && self.model().engine == Engine::Codex
+                && route.bot.unwrap_or(self.bot) == 0
+                && route.mode.is_none())
+            .then(|| {
+                let previous = self
+                    .collaboration
+                    .report
+                    .as_ref()
+                    .filter(|r| r.state == Phase::Completed)
+                    .and_then(|r| r.team.as_ref())
+                    .map(|t| t.leader.clone());
+                self.begin_team(text, previous)
+            });
+        };
+        if !self
+            .current
+            .is_some_and(|i| self.collaboration.leader(&self.state.threads[i].id))
+        {
+            return Some(Err(anyhow::anyhow!("请在主会话补充要求。已保留这份草稿。")));
         }
         let rid = run.id.clone();
         Some((|| {
@@ -79,7 +175,7 @@ impl Desk {
         })())
     }
 
-    fn begin_team(&mut self, goal: &str) -> Result<()> {
+    fn begin_team(&mut self, goal: &str, previous: Option<String>) -> Result<()> {
         ensure!(!goal.is_empty(), "请在 /team 后输入目标");
         ensure!(self.model().engine == Engine::Codex, "请先选择 Codex");
         let project = self.host.add_project(&self.state.root)?;
@@ -87,16 +183,18 @@ impl Desk {
             .current
             .map(|_| self.model().inference())
             .or_else(|| self.state.chat_choice.clone());
-        let run = self.host.team_from_chat(
-            Goal {
-                id: agent_one::store::id(),
-                project,
-                goal: goal.into(),
-            },
-            choice,
-            self.explorer.refs.clone(),
-            self.picked.clone(),
-        )?;
+        let goal = Goal {
+            id: agent_one::store::id(),
+            project,
+            goal: goal.into(),
+        };
+        let refs = self.explorer.refs.clone();
+        let picked = self.picked.clone();
+        let run = if let Some(sid) = previous {
+            self.host.team_followup(goal, choice, refs, picked, sid)?
+        } else {
+            self.host.team_from_chat(goal, choice, refs, picked)?
+        };
         let team = run.team.context("主会话未创建")?;
         self.remember();
         self.explorer.refs.clear();
@@ -119,7 +217,7 @@ impl Desk {
         }
     }
 
-    fn team_action(&mut self, rid: &str, action: Action, cx: &mut Context<Self>) {
+    pub(super) fn team_action(&mut self, rid: &str, action: Action, cx: &mut Context<Self>) {
         if let Err(e) = self.host.control_run(rid, action) {
             self.notice = e.to_string();
         }
@@ -154,6 +252,9 @@ impl Desk {
         let mut card = col().w_full().flex_none().gap_2();
         if team.leader != sid {
             let leader = team.leader.clone();
+            let assigned = run.steps.iter().any(|step| {
+                step.worktree.is_some() && step.task.as_ref().is_some_and(|t| t.session == sid)
+            });
             return Some(
                 card.child(
                     row()
@@ -166,6 +267,16 @@ impl Desk {
                             move |s, w, cx| s.open_member(&leader, w, cx),
                         ))
                         .child(gap())
+                        .when(assigned, |d| {
+                            d.child(btn(
+                                "pty-open",
+                                "连接工作树终端",
+                                None,
+                                false,
+                                cx,
+                                Self::view_terminal,
+                            ))
+                        })
                         .child(btn(
                             "team-terminal",
                             "打开本地终端",
@@ -182,6 +293,19 @@ impl Desk {
             );
         }
         let expanded = self.collaboration.expanded;
+        if let Some(previous) = team.previous_leader.clone() {
+            card = card.child(
+                btn(
+                    "team-previous",
+                    "查看上次交付",
+                    Some(I::ArrowLeft),
+                    false,
+                    cx,
+                    move |s, w, cx| s.open_member(&previous, w, cx),
+                )
+                .mr_auto(),
+            );
+        }
         let mut head = format!("团队协作   ·   {}", runs::phase(run.state));
         let tasks = team
             .duties
@@ -299,6 +423,8 @@ impl Desk {
             if !(expanded
                 || !run.state.finished()
                     && (step.state.active()
+                        || step.state == Phase::Ready
+                        || (step.state == Phase::Completed && team.current_work(i))
                         || step.state.retryable()
                         || step.state == Phase::Review))
             {
@@ -308,12 +434,18 @@ impl Desk {
                 format!("#{i}  {}   ·   返工自 #{old}", duty.agent)
             } else if duty.stage == Stage::Work && !team.current_work(i) {
                 format!("#{i}  {}   ·   已被返工替代", duty.agent)
+            } else if !matches!(duty.stage, Stage::Work | Stage::Mail) {
+                format!("#{i}  {}", phase_title(duty.stage))
             } else {
                 format!("#{i}  {}", duty.agent)
             };
             let mut line = row()
                 .gap_1()
-                .child(label(format!("{agent}   ·   {}", runs::phase(step.state))))
+                .child(
+                    label(format!("{agent}   ·   {}", runs::phase(step.state)))
+                        .min_w_0()
+                        .text_color(rgb(if step.state.active() { BLUE } else { MUTED })),
+                )
                 .child(gap());
             if step.state.retryable() && !run.state.finished() {
                 let rid = run.id.clone();
@@ -357,10 +489,14 @@ impl Desk {
                 .py_2()
                 .gap_1()
                 .border_l_2()
-                .border_color(rgb(RULE))
+                .border_color(rgb(if step.state.active() { 0x82a8df } else { RULE }))
                 .child(line);
-            if duty.stage != Stage::Plan {
-                item = item.child(step.spec.prompt.clone());
+            if matches!(duty.stage, Stage::Work | Stage::Mail) {
+                item = item.child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(step.spec.prompt.clone()),
+                );
             }
             if duty.stage == Stage::Work {
                 let parents = step
@@ -390,7 +526,12 @@ impl Desk {
                     );
                 }
             }
-            if let Some(task) = &step.task {
+            if duty.stage != Stage::Final {
+                item = progress(item, i, step, duty.stage);
+            }
+            if let Some(task) = &step.task
+                && duty.stage != Stage::Final
+            {
                 if expanded && duty.stage == Stage::Work && !task.outputs.is_empty() {
                     item = item.child(label(format!(
                         "检测到 {} 项文件变更   {}",
@@ -414,7 +555,7 @@ impl Desk {
                     item = item
                         .child(label(title.to_owned()))
                         .child(div().text_size(px(13.)).child(detail.to_owned()))
-                        .child(self.approval_controls(
+                        .child(Self::approval_controls(
                             format!("team-approval-{i}-{n}"),
                             &task.session,
                             &task.request_id,

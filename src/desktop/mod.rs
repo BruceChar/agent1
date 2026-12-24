@@ -8,12 +8,24 @@ mod dialogs;
 mod explorer;
 mod forms;
 mod inference;
+#[cfg(not(test))]
+mod ipc;
+mod remote;
+#[cfg(test)]
+use Workbench as DesktopHost;
+#[cfg(not(test))]
+pub(crate) use ipc::{attach, serve, wake};
+#[cfg(not(test))]
+use remote::Remote as DesktopHost;
 mod manager;
+mod pty;
 mod queue;
 mod review;
 mod runs;
 mod shell;
 mod teams;
+mod terminal;
+mod timeline;
 use conversation::Draft;
 use forms::Form;
 use shell::icon_button;
@@ -90,15 +102,15 @@ impl Drop for Active {
     }
 }
 struct Desk {
+    terminal: Option<terminal::Panel>,
     collaboration: teams::Inline,
     board: Option<runs::Board>,
     drafts: std::collections::HashMap<(PathBuf, Option<usize>), Draft>,
     picked: Vec<PathBuf>,
     explorer: Explorer,
-    host: Arc<Workbench>,
+    host: Arc<DesktopHost>,
     state: Workspace,
     dir: PathBuf,
-    jobs: Vec<(agent_one::scheduler::Receipt, usize)>,
     revision: u64,
     order: Vec<usize>,
     show_archived: bool,
@@ -216,7 +228,7 @@ fn field(
 }
 impl Desk {
     fn new(
-        host: Arc<Workbench>,
+        host: Arc<DesktopHost>,
         dir: PathBuf,
         state: Workspace,
         w: &mut Window,
@@ -246,13 +258,13 @@ impl Desk {
         .detach();
         composer.update(cx, |s, cx| s.focus(w, cx));
         Self {
+            terminal: None,
             collaboration: Default::default(),
             board: None,
             drafts: Default::default(),
             picked: vec![],
             explorer: Explorer::new(&state.root),
             host,
-            jobs: vec![],
             order: vec![],
             revision: 0,
             show_archived: false,
@@ -326,7 +338,24 @@ impl Desk {
         self.history.scroll_to_bottom()
     }
     fn poll(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        match self.host.0.check() {
+            Ok(true) => {
+                cx.activate(true);
+                if let Err(e) = ipc::acknowledge(&self.dir) {
+                    self.notice = format!("确认窗口已打开时出错 · {e}");
+                    cx.notify();
+                }
+            }
+            Ok(false) => (),
+            Err(e) => {
+                self.notice = e.to_string();
+                cx.notify();
+                return;
+            }
+        }
         self.nav.refresh_age(cx);
+        self.poll_terminal(cx);
         self.refresh(cx);
         if self.preload_models {
             self.load_catalog(false, cx);
@@ -373,8 +402,7 @@ impl Desk {
                 .state
                 .jobs
                 .iter()
-                .enumerate()
-                .position(|(i, j)| j.due(n) && !self.jobs.iter().any(|(_, k)| i == *k))
+                .position(|j| j.due(n) && j.receipt.is_none())
             {
                 let j = &mut self.state.jobs[i];
                 j.mark(n, "执行中");
@@ -413,8 +441,10 @@ impl Render for Desk {
             )
         }
         if self.view == Page::Chat {
-            let chat_width =
-                width - rail.unwrap_or_default() - if panel { px(PANEL_WIDTH) } else { px(0.) };
+            let chat_width = width
+                - px(shell::STRIP)
+                - rail.unwrap_or_default()
+                - if panel { px(PANEL_WIDTH) } else { px(0.) };
             main = main.child(
                 div()
                     .flex_1()
@@ -458,6 +488,7 @@ impl Render for Desk {
                     .w_full()
                     .min_h_0()
                     .flex_1()
+                    .child(self.management_strip(cx))
                     .when_some(rail, |d, width| d.child(self.sidebar(width, cx)))
                     .child(main)
                     .when(panel, |d| d.child(self.right_panel(cx))),
@@ -465,7 +496,14 @@ impl Render for Desk {
             .when_some(rail, |d, width| d.child(self.resize_handle(width, cx)))
     }
 }
-pub fn run(host: Arc<Workbench>, dir: PathBuf, project: String, smoke: bool) -> Result<()> {
+pub(super) fn window(
+    host: Arc<DesktopHost>,
+    dir: PathBuf,
+    project: String,
+    smoke: bool,
+    resume: Option<String>,
+    terminal: bool,
+) -> Result<()> {
     let mut state = host.settings()?;
     let path = host.project_path(&project)?;
     if path != state.root {
@@ -508,6 +546,16 @@ pub fn run(host: Arc<Workbench>, dir: PathBuf, project: String, smoke: bool) -> 
                     cx.activate(true);
                     let desk = cx.new(|cx| {
                         let mut desk = Desk::new(host, dir, state, win, cx);
+                        if let Err(e) = desk.sync_view(resume) {
+                            desk.notice = format!("同步会话失败 · {e:#}");
+                        }
+                        desk.refresh_jobs();
+                        if let Some(i) = desk.current {
+                            desk.open(Some(i), win, cx);
+                            if terminal {
+                                desk.connect_terminal("pty.read", win, cx);
+                            }
+                        }
                         desk.preload_models = !smoke;
                         desk
                     });

@@ -6,6 +6,7 @@ pub(super) struct Form {
     writable: bool,
     pub(super) fields: Vec<(&'static str, Entity<InputState>)>,
     pub(super) editing: Option<usize>,
+    pub(super) specialist: Option<String>,
     pub(super) bot: usize,
     period: usize,
     skills: Vec<String>,
@@ -25,6 +26,19 @@ fn key_ok(name: &str) -> bool {
 }
 
 impl Desk {
+    pub(super) fn edit_specialist(&mut self, bot: &Bot, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit(Page::Bots, None, w, cx);
+        if let Some(f) = &mut self.form {
+            f.specialist = Some(bot.name.clone());
+            f.fields.truncate(1);
+            f.fields[0] = (
+                "职责、沟通风格与工作方式",
+                field(&bot.instructions, "描述专职助手的分工", 5, w, cx),
+            );
+            f.fields[0].1.update(cx, |v, cx| v.focus(w, cx));
+        }
+    }
+
     pub(super) fn edit(
         &mut self,
         p: Page,
@@ -38,6 +52,7 @@ impl Desk {
             writable: self.state.model.writable,
             fields: vec![],
             editing: index,
+            specialist: None,
             bot: self.bot,
             period: 0,
             skills: vec![],
@@ -75,7 +90,7 @@ impl Desk {
                     .unwrap_or_default();
                 add("名称", &b.name, "例如 会议助手", 1);
                 add(
-                    "职责与工作方式",
+                    "职责、沟通风格与工作方式",
                     &b.instructions,
                     "描述需要完成的工作和输出格式",
                     3,
@@ -186,6 +201,12 @@ impl Desk {
                 }
             }
             Page::Bots => {
+                if let Some(role) = &f.specialist {
+                    self.host.save_specialist(&s.root, role, &name)?;
+                    self.form = None;
+                    self.notice = "助手职责已更新，将用于下一次分工。".into();
+                    return Ok(());
+                }
                 ensure!(
                     !s.bots
                         .iter()
@@ -226,6 +247,7 @@ impl Desk {
                 NaiveTime::parse_from_str(&time, "%H:%M")
                     .context("请填写 24 小时制时间，如 09:30")?;
                 let job = Job {
+                    receipt: None,
                     root: f
                         .editing
                         .map(|i| s.jobs[i].root.clone())
@@ -240,10 +262,7 @@ impl Desk {
                     status: "已暂停".into(),
                 };
                 if let Some(i) = f.editing {
-                    ensure!(
-                        !self.jobs.iter().any(|(_, k)| *k == i),
-                        "请等待该任务运行结束后再编辑"
-                    );
+                    ensure!(s.jobs[i].receipt.is_none(), "请等待该任务运行结束后再编辑");
                     s.jobs[i] = job
                 } else {
                     s.jobs.push(job)
@@ -313,7 +332,13 @@ impl Desk {
     }
     pub(super) fn submit_page(&self, f: &Form, cx: &mut Context<Self>) -> Div {
         let topic = match self.view {
-            Page::Bots => "给 Bot 分配职责、技能和可手动调用的工具。修改后需重新开启关联任务。",
+            Page::Bots if f.specialist.is_some() => {
+                "本项目的专职助手由管家按需创建。编辑职责不会授予新权限。"
+            }
+            Page::Bots if f.editing == Some(0) => {
+                "全局管家负责分工、跟进和汇报。可修改名称、沟通风格和工作方式。"
+            }
+            Page::Bots => "给专职助手分配职责、技能和可手动调用的工具。修改后需重新开启关联任务。",
             Page::Skills => "导入本地 SKILL.md 的文字说明，不运行脚本。启用前请核对来源和正文。",
             Page::Mcp => {
                 "远程填写 HTTPS 地址，旧版使用 sse+ 前缀。本机填程序与参数组成的 JSON 数组。测试将实际访问服务或启动本机程序，请只使用可信来源，勿在地址或参数中放入密钥。"
@@ -439,7 +464,7 @@ impl Desk {
                 root.display()
             )));
         }
-        if self.view == Page::Bots {
+        if self.view == Page::Bots && f.specialist.is_none() {
             for (skills, caption) in [(true, "技能"), (false, "MCP 连接")] {
                 let items = if skills {
                     self.state

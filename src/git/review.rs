@@ -86,7 +86,7 @@ pub struct Selection {
     pub path: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     #[serde(flatten)]
     pub file: Selection,
@@ -95,7 +95,7 @@ pub struct Choice {
     pub selected: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preview {
     pub id: String,
     pub project: String,
@@ -107,7 +107,7 @@ pub struct Preview {
     pub diff: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Receipt {
     pub id: String,
     pub files: Vec<String>,

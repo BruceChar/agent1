@@ -189,6 +189,7 @@ impl Workbench {
         picked: Vec<PathBuf>,
     ) -> Result<()> {
         let step = &run.steps[0];
+        let context = teams::team_prompt(&inner.store, run, team, 0, false)?;
         self.start(
             inner,
             team.leader.clone(),
@@ -201,7 +202,7 @@ impl Workbench {
             Admission::Team {
                 run: run.id.clone(),
                 attempt: step.attempt.clone(),
-                context: team.prompt(run, 0, false)?,
+                context,
                 writable: false,
             },
         )
@@ -292,7 +293,11 @@ impl Workbench {
                 p.model.writable = false;
             }
             read_only = !p.model.writable;
-            let instructions = controls.instructions(&settings, p.bot)?;
+            let instructions = if matches!(source, Admission::Team { .. }) {
+                teams::explicit_instructions(settings, &controls)?
+            } else {
+                controls.instructions(&settings, p.bot)?
+            };
             if matches!(p.model.engine, Engine::Dsh | Engine::Http) {
                 reusable = false;
                 let mut history = vec![json!({"role":"system","content":instructions})];

@@ -15,14 +15,16 @@ impl Desk {
             return self.run_page(content, cx);
         }
         let add = match p {
-            Page::Bots => "新建 Bot",
+            Page::Bots => "新建专职助手",
             Page::Skills => "导入技能",
             Page::Mcp => "添加连接",
             Page::Jobs => "新建任务",
             _ => "",
         };
         let head = if let Some(f) = &self.form {
-            if f.editing.is_some() {
+            if let Some(name) = &f.specialist {
+                name
+            } else if f.editing.is_some() {
                 if p == Page::Jobs {
                     "编辑任务"
                 } else {
@@ -36,19 +38,22 @@ impl Desk {
         } else {
             p.title()
         };
-        content = content.child(row().mb(px(12.)).child(heading(head)).child(gap()).when(
-            self.form.is_none(),
-            |d| {
-                d.child(solid(btn(
-                    "add",
-                    add,
-                    Some(I::Plus),
-                    false,
-                    cx,
-                    move |s, w, cx| s.edit(p, None, w, cx),
-                )))
-            },
-        ));
+        content = content.child(
+            row()
+                .mb(px(12.))
+                .child(heading(head.to_owned()))
+                .child(gap())
+                .when(self.form.is_none(), |d| {
+                    d.child(solid(btn(
+                        "add",
+                        add,
+                        Some(I::Plus),
+                        false,
+                        cx,
+                        move |s, w, cx| s.edit(p, None, w, cx),
+                    )))
+                }),
+        );
         if let Some(f) = &self.form {
             return content.child(self.submit_page(f, cx));
         }
@@ -57,10 +62,19 @@ impl Desk {
                 .state
                 .bots
                 .iter()
-                .map(|b| {
+                .enumerate()
+                .map(|(i, b)| {
                     (
                         b.name.clone(),
-                        format!("{} 项技能    {} 个连接", b.skills.len(), b.servers.len()),
+                        format!(
+                            "{}    {}",
+                            if i == 0 {
+                                "全局管家"
+                            } else {
+                                "专职助手"
+                            },
+                            b.instructions
+                        ),
                         false,
                         I::Bot,
                     )
@@ -223,6 +237,44 @@ impl Desk {
                 )
             }
             content = content.child(line)
+        }
+        if p == Page::Bots {
+            match self.host.specialists(&self.state.root) {
+                Ok(roles) if !roles.is_empty() => {
+                    content = content.child(label("当前项目   ·   管家创建的专职助手").mt_4());
+                    for (i, role) in roles.into_iter().enumerate() {
+                        content = content.child(
+                            row()
+                                .gap_2()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(rgb(RULE))
+                                .child(symbol(I::Bot))
+                                .child(
+                                    col()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(role.name.clone()),
+                                        )
+                                        .child(label(role.instructions.clone()).truncate()),
+                                )
+                                .child(btn(
+                                    format!("specialist-edit-{i}"),
+                                    "编辑职责",
+                                    None,
+                                    false,
+                                    cx,
+                                    move |s, w, cx| s.edit_specialist(&role, w, cx),
+                                )),
+                        );
+                    }
+                }
+                Err(e) => content = content.child(label(format!("读取项目助手失败 · {e}"))),
+                _ => {}
+            }
         }
         if !self.tool_output.is_empty() {
             content = content.child(
