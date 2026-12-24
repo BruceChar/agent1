@@ -134,7 +134,7 @@ impl Desk {
                 add("执行指令", &question, "每次在独立会话运行", 3);
                 add("本地时间", j.map_or("09:00", |j| &j.time), "HH:MM", 1);
             }
-            Page::Chat => {}
+            Page::Chat | Page::Runs => {}
         }
         if let Some((_, v)) = f.fields.first() {
             v.update(cx, |s, cx| s.focus(w, cx))

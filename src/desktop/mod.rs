@@ -10,6 +10,7 @@ mod forms;
 mod inference;
 mod manager;
 mod queue;
+mod runs;
 mod shell;
 use conversation::Draft;
 use forms::Form;
@@ -49,6 +50,7 @@ const FONT: &str = if cfg!(target_os = "macos") {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Chat,
+    Runs,
     Bots,
     Skills,
     Mcp,
@@ -65,6 +67,7 @@ impl Page {
             Self::Jobs => "定时任务",
             Self::Model => "引擎设置",
             Self::Chat => "新会话",
+            Self::Runs => "并行任务",
             Self::Tool => "调用工具",
         }
     }
@@ -85,6 +88,7 @@ impl Drop for Active {
     }
 }
 struct Desk {
+    board: Option<runs::Board>,
     drafts: std::collections::HashMap<(PathBuf, Option<usize>), Draft>,
     picked: Vec<PathBuf>,
     explorer: Explorer,
@@ -236,6 +240,7 @@ impl Desk {
         .detach();
         composer.update(cx, |s, cx| s.focus(w, cx));
         Self {
+            board: None,
             drafts: Default::default(),
             picked: vec![],
             explorer: Explorer::new(&state.root),

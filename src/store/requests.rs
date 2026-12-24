@@ -8,6 +8,11 @@ use serde_json::json;
 
 pub(crate) enum Admission {
     Direct,
+    Run {
+        run: String,
+        attempt: String,
+        context: String,
+    },
     Composed,
     Queued,
 }
@@ -94,6 +99,12 @@ impl Store {
             tx.execute("UPDATE task_requests SET state='queued',error=NULL WHERE session=? AND state='paused'",[sid])?;
         } else {
             tx.execute("INSERT INTO task_requests(id,session,state,composed,queued) VALUES(?,?,'running',?,0)",params![key,sid,matches!(source,Admission::Composed)])?;
+            if let Admission::Run { attempt, .. } = source {
+                ensure!(tx.execute(
+                    "UPDATE run_attempts SET request=? WHERE id=? AND request IS NULL AND error IS NULL",
+                    params![key,attempt],
+                )? == 1, "步骤已派发");
+            }
         }
         Ok(())
     }

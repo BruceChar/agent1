@@ -4,6 +4,8 @@
 
 ## 直接使用
 
+在本分支可从侧栏打开[并行任务](docs/native-runs.md)。选好本地项目，点击“填入示例”再“开始任务”。两个只读 Codex 会话会分别梳理项目入口和测试风险。查看结果后，点击“确认继续”生成汇总。任务调度运行在 Agent One 的 Rust 进程内，无需安装 Orca。
+
 在 [Desktop 工作流](https://github.com/BruceChar/agent1/actions/workflows/desktop.yml) 中选择已通过的 main 构建，在 Artifacts 下下载对应系统的压缩包。Windows 解压后运行 `agent-one.exe`。macOS 解开外层和内层压缩包后打开 `Agent One.app`。Mac 应用包含 Intel 和 Apple Silicon 两种架构，仅本地签名，尚未通过 Apple 公证。
 
 首次打开时选择项目目录。默认引擎使用本机的 Codex CLI 和登录配置。若提示无法启动，在「引擎设置」中用文件选择器指定 Codex 程序。若提示需要登录，在本机完成 Codex 登录后点击「重试」。只读模式仍会把任务与引用发送到选定的引擎，请先核对提供商。

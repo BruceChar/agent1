@@ -2,6 +2,8 @@ use super::*;
 use axum::{Router, body::to_bytes};
 use serde_json::json;
 
+mod runs;
+
 fn local_app(host: &Arc<Workbench>, root: &TempDir, project: &str) -> Router {
     router(App {
         host: host.clone(),

@@ -94,6 +94,11 @@ impl Desk {
         if at_end {
             self.history.scroll_to_bottom();
         }
+        if self.view == Page::Runs
+            && let Err(e) = self.refresh_run()
+        {
+            self.notice = e.to_string();
+        }
         let mut remaining = Vec::new();
         for (receipt, i) in std::mem::take(&mut self.jobs) {
             let result = match self.host.task(&receipt.session, &receipt.request_id) {

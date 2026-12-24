@@ -464,6 +464,14 @@ impl Desk {
                 self.nav.searching,
                 cx,
                 |s, w, cx| s.toggle_search(w, cx),
+            ))
+            .child(btn(
+                "Runs",
+                Page::Runs.title(),
+                Some(I::Inbox),
+                self.view == Page::Runs,
+                cx,
+                Self::open_runs,
             ));
         for (page, icon) in [
             (Page::Jobs, I::Calendar),

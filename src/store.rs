@@ -1,4 +1,5 @@
 mod requests;
+mod runs;
 pub(crate) use requests::Admission;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,7 @@ impl Store {
         )?;
         let store = Self(db);
         store.init_requests()?;
+        store.init_runs()?;
         Ok(store)
     }
 

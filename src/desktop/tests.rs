@@ -710,3 +710,118 @@ fn queue_remove_stop_resume_and_approve_by_mouse() -> Result<()> {
         assert_eq!(host.threads(None).unwrap()[0].queued, 0);
     })
 }
+
+#[test]
+fn parallel_board_opens_and_validates_before_dispatch() -> Result<()> {
+    with_answer("prior", |ui, desk| {
+        click(ui, "Runs");
+        click(ui, "run-launch");
+        ui.update(|_, app| assert!(desk.read(app).notice.contains("输入")));
+        click(ui, "run-review");
+        click(ui, "run-parallel");
+        click(ui, "new");
+        click(ui, "Runs");
+        assert!(ui.debug_bounds("run-launch").is_some());
+    })
+}
+
+#[test]
+fn fan_in_by_mouse_and_open_worker_conversation() -> Result<()> {
+    use agent_adapter::{
+        Adapter, AgentSession, Control, Descriptor, Emit, Event, OpenSession, Outcome,
+    };
+    use agent_one::orchestration::Phase;
+    use async_trait::async_trait;
+    use std::{sync::Arc, time::Duration};
+
+    struct Fixture;
+    #[async_trait]
+    impl Adapter for Fixture {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor {
+                id: "codex",
+                name: "Codex",
+                model_selection: true,
+                access: "none",
+            }
+        }
+        async fn open(&self, _: OpenSession) -> Result<Box<dyn AgentSession>> {
+            anyhow::bail!("unexpected writable session")
+        }
+        async fn open_configured(
+            &self,
+            _: OpenSession,
+            read_only: bool,
+        ) -> Result<Box<dyn AgentSession>> {
+            assert!(read_only);
+            Ok(Box::new(Fixture))
+        }
+    }
+    #[async_trait]
+    impl AgentSession for Fixture {
+        fn remote_id(&self) -> &str {
+            "fixture"
+        }
+        async fn prompt(
+            &mut self,
+            text: String,
+            _: &mut tokio::sync::mpsc::Receiver<Control>,
+            emit: Emit<'_>,
+        ) -> Result<Outcome> {
+            let answer = if text.contains("对照各项结果") {
+                assert_eq!(text.matches("独立结论").count(), 2);
+                "汇总完成"
+            } else {
+                "独立结论"
+            };
+            emit(Event::Text {
+                item: "1".into(),
+                text: answer.into(),
+                replace: false,
+            })?;
+            Ok(Outcome::Completed)
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let _enter = rt.enter();
+    let temp = tempfile::tempdir()?;
+    let host = Workbench::new(
+        Store::new(Connection::open_in_memory()?)?,
+        vec![Arc::new(Fixture)],
+    );
+    let project = host.add_project(temp.path())?;
+    let sid = host.create_native(&project, &Profile::default())?;
+    with_session(&temp, host.clone(), sid, |ui, desk| {
+        let refresh = |ui: &mut gpui::VisualTestContext| {
+            ui.update(|_, app| desk.update(app, |s, cx| s.refresh(cx)))
+        };
+        click(ui, "Runs");
+        click(ui, "run-example");
+        click(ui, "run-launch");
+        let run = host.recent_runs(&project).unwrap().remove(0);
+        let wait = || {
+            rt.block_on(host.wait_run(&run.id, Duration::from_secs(4)))
+                .unwrap()
+        };
+        assert_eq!(wait().state, Phase::Review);
+        refresh(ui);
+        click(ui, "run-pause");
+        assert!(wait().paused);
+        click(ui, "run-pause");
+        click(ui, "run-confirm-2");
+        let done = wait();
+        assert_eq!(done.state, Phase::Completed);
+        let final_task = done.steps[2].task.as_ref().unwrap();
+        assert_eq!(final_task.answer, "汇总完成");
+        refresh(ui);
+        click(ui, "run-list");
+        click(ui, "recent-run-0");
+        click(ui, "run-open-2");
+        ui.update(|_, app| {
+            assert_eq!(desk.read(app).view, Page::Chat);
+            assert_eq!(desk.read(app).selected_id().unwrap(), final_task.session);
+        });
+    })
+}

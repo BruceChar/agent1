@@ -11,6 +11,9 @@ impl Desk {
             .gap(px(9.))
             .px(px(30.))
             .py(px(29.));
+        if p == Page::Runs {
+            return self.run_page(content, cx);
+        }
         let add = match p {
             Page::Bots => "新建 Bot",
             Page::Skills => "导入技能",

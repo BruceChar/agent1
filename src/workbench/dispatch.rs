@@ -179,6 +179,26 @@ impl Workbench {
         self.start(inner, sid.to_owned(), job, Admission::Queued)
     }
 
+    pub(super) fn start_step(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        sid: String,
+        text: String,
+        source: Admission,
+    ) -> Result<()> {
+        self.start(
+            inner,
+            sid,
+            Submission {
+                item: id(),
+                text,
+                refs: vec![],
+                picked: Some(vec![]),
+            },
+            source,
+        )
+    }
+
     fn start(
         self: &Arc<Self>,
         inner: &mut Inner,
@@ -211,7 +231,11 @@ impl Workbench {
         };
         let picked = picked.unwrap_or_default();
         let narrow = controls.read_only() && profile.as_ref().is_none_or(|p| p.model.writable);
-        let mut reusable = true;
+        let (run, context) = match &source {
+            Admission::Run { run, context, .. } => (Some(run.clone()), context.as_str()),
+            _ => (None, ""),
+        };
+        let mut reusable = run.is_none();
         let mut read_only = false;
         let track = adapter != "http" && (profile.is_some() || !refs.is_empty());
         let root = opts.cwd.clone();
@@ -260,9 +284,14 @@ impl Workbench {
             request_id: item.clone(),
             model: opts.model.clone(),
             effort,
-            text: format!("{prefix}{prompt}{}", data.text),
+            text: format!("{prefix}{prompt}{context}{}", data.text),
             images: data.images,
             read_only,
+        };
+        let text = if context.is_empty() {
+            text
+        } else {
+            format!("{text}{context}")
         };
         inner
             .store
@@ -320,6 +349,11 @@ impl Workbench {
                 {
                     eprintln!("保存队列暂停状态失败 {e}");
                 }
+            }
+            if let Some(run) = run
+                && let Err(e) = host.drive_run(&mut inner, &run)
+            {
+                eprintln!("继续任务组失败 {e}");
             }
             host.notify();
         });

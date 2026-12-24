@@ -91,6 +91,10 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route("/api/state", get(snapshot))
+        .route("/api/runs", get(runs::recent).post(runs::launch))
+        .route("/api/runs/{id}", get(runs::report))
+        .route("/api/runs/{id}/wait", get(runs::wait))
+        .route("/api/runs/{id}/control", post(runs::control))
         .route("/api/projects", post(project))
         .route("/api/projects/{id}/changes", get(changes))
         .route("/api/projects/{id}/diff", get(diff))
@@ -195,6 +199,7 @@ async fn task(State(app): State<App>, Path((sid, key)): Path<(String, String)>) 
 struct Wait {
     timeout_ms: Option<u64>,
 }
+mod runs;
 async fn wait(
     State(app): State<App>,
     Path((sid, key)): Path<(String, String)>,
